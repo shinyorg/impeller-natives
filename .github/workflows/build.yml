@@ -48,7 +48,7 @@ jobs:
         - { target: android-arm64, runner: ubuntu-24.04, deps: android }
         - { target: android-arm, runner: ubuntu-24.04, deps: android }
         - { target: android-x64, runner: ubuntu-24.04, deps: android }
-        - { target: browser-wasm, runner: macos-15, deps: web }
+        - { target: browser-wasm, runner: ubuntu-24.04, deps: web }
     steps:
     - name: Free disk space (Linux)
       if: runner.os == 'Linux'
