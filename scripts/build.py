@@ -40,7 +40,7 @@ COMMON_GN = ["--runtime-mode", "release", "--no-rbe", "--no-enable-unittests"]
 SLICES = {
     "osx-arm64": (["--mac", "--mac-cpu", "arm64"], "mac_release_arm64", "libimpeller.dylib"),
     "osx-x64": (["--mac", "--mac-cpu", "x64"], "mac_release_x64", "libimpeller.dylib"),
-    "ios-arm64": (["--ios", "--ios-cpu", "arm64"], "ios_release_arm64", "libimpeller.dylib"),
+    "ios-arm64": (["--ios"], "ios_release_arm64", "libimpeller.dylib"),
     "iossimulator-arm64": (["--ios", "--simulator", "--simulator-cpu", "arm64"], "ios_release_sim_arm64", "libimpeller.dylib"),
     "iossimulator-x64": (["--ios", "--simulator", "--simulator-cpu", "x64"], "ios_release_sim_x64", "libimpeller.dylib"),
     "linux-x64": (["--linux", "--linux-cpu", "x64"], "linux_release_x64", "libimpeller.so"),

@@ -19,7 +19,7 @@ Each archive also holds `include/impeller.h`, `include/impeller.hpp`, `licenses/
 
 | Patch | What it adds |
 |---|---|
-| `0001-interop-font-faces-glyph-blobs-offscreen-metal` | `ImpellerFontFace` (a face of a font file, from bytes, with variation instances), `ImpellerGlyphBlob` (pre-shaped, positioned glyphs) and `ImpellerDisplayListBuilderDrawGlyphBlob`, for apps that shape text themselves (HarfBuzz); offscreen surfaces with pixel readback and their texture (`ImpellerSurfaceCreateOffscreenNew`, `ImpellerSurfaceGetTextureNew`, `ImpellerSurfaceReadPixels`); Metal texture import (`ImpellerTextureCreateWithMetalTextureNew`, BGRA8888); a root pass that honors `LoadAction::kLoad` (partial repaint into a preserved surface). `IMPELLER_VERSION_PATCH` becomes 2000. |
+| `0001-interop-additions-and-ios-build` | `ImpellerFontFace` (a face of a font file, from bytes, with variation instances), `ImpellerGlyphBlob` (pre-shaped, positioned glyphs) and `ImpellerDisplayListBuilderDrawGlyphBlob`, for apps that shape text themselves (HarfBuzz); offscreen surfaces with pixel readback and their texture (`ImpellerSurfaceCreateOffscreenNew`, `ImpellerSurfaceGetTextureNew`, `ImpellerSurfaceReadPixels`); Metal texture import (`ImpellerTextureCreateWithMetalTextureNew`, BGRA8888); a root pass that honors `LoadAction::kLoad` (partial repaint into a preserved surface). `IMPELLER_VERSION_PATCH` becomes 2000. Also builds the interop library for iOS (upstream leaves it out) with the OpenGL ES and Vulkan-only parts of `impeller.cc` guarded. |
 | `0002-wasm-static-interop-library` | A single-threaded wasm toolchain that builds the interop as a static library (wasm exceptions, as .NET's runtime links with), and the GLES3 shaders WebGL2 needs. |
 
 ## Building locally

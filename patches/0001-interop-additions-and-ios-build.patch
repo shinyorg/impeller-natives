@@ -1,3 +1,19 @@
+diff --git a/engine/src/flutter/BUILD.gn b/engine/src/flutter/BUILD.gn
+index 524cc5b8..7abf368a 100644
+--- a/engine/src/flutter/BUILD.gn
++++ b/engine/src/flutter/BUILD.gn
+@@ -167,8 +167,9 @@ group("flutter") {
+     ]
+   }
+ 
+-  # Build the standalone Impeller library.
+-  if (is_mac || is_linux || is_win || is_android || is_qnx) {
++  # Build the standalone Impeller library (on iOS too, for apps that embed it as
++  # a framework).
++  if (is_mac || is_ios || is_linux || is_win || is_android || is_qnx) {
+     public_deps += [ "//flutter/impeller/toolkit/interop:sdk" ]
+   }
+ 
 diff --git a/engine/src/flutter/impeller/entity/inline_pass_context.cc b/engine/src/flutter/impeller/entity/inline_pass_context.cc
 index 3bb9e39c..5f165a63 100644
 --- a/engine/src/flutter/impeller/entity/inline_pass_context.cc
@@ -431,10 +447,17 @@ index 00000000..ce675552
 +
 +#endif  // FLUTTER_IMPELLER_TOOLKIT_INTEROP_GLYPH_BLOB_H_
 diff --git a/engine/src/flutter/impeller/toolkit/interop/impeller.cc b/engine/src/flutter/impeller/toolkit/interop/impeller.cc
-index 601df5cd..7c4a47b4 100644
+index 601df5cd..4232a046 100644
 --- a/engine/src/flutter/impeller/toolkit/interop/impeller.cc
 +++ b/engine/src/flutter/impeller/toolkit/interop/impeller.cc
-@@ -18,7 +18,9 @@
+@@ -11,14 +11,14 @@
+ #include "flutter/fml/mapping.h"
+ #include "impeller/base/validation.h"
+ #include "impeller/geometry/scalar.h"
+-#include "impeller/renderer/backend/gles/context_gles.h"
+-#include "impeller/renderer/backend/gles/texture_gles.h"
+ #include "impeller/renderer/context.h"
+ #include "impeller/toolkit/interop/color_filter.h"
  #include "impeller/toolkit/interop/color_source.h"
  #include "impeller/toolkit/interop/context.h"
  #include "impeller/toolkit/interop/dl_builder.h"
@@ -444,6 +467,15 @@ index 601df5cd..7c4a47b4 100644
  #include "impeller/toolkit/interop/fragment_program.h"
  #include "impeller/toolkit/interop/glyph_info.h"
  #include "impeller/toolkit/interop/image_filter.h"
+@@ -36,6 +36,8 @@
+ #include "impeller/toolkit/interop/typography_context.h"
+ 
+ #if IMPELLER_ENABLE_OPENGLES
++#include "impeller/renderer/backend/gles/context_gles.h"
++#include "impeller/renderer/backend/gles/texture_gles.h"
+ #include "impeller/toolkit/interop/backend/gles/context_gles.h"
+ #include "impeller/toolkit/interop/backend/gles/surface_gles.h"
+ #endif  // IMPELLER_ENABLE_OPENGLES
 @@ -43,6 +45,7 @@
  #if IMPELLER_ENABLE_METAL
  #include "impeller/toolkit/interop/backend/metal/context_mtl.h"
@@ -462,10 +494,56 @@ index 601df5cd..7c4a47b4 100644
  DEFINE_PEER_GETTER(GlyphInfo, ImpellerGlyphInfo);
  DEFINE_PEER_GETTER(ImageFilter, ImpellerImageFilter);
  DEFINE_PEER_GETTER(LineMetrics, ImpellerLineMetrics);
-@@ -677,6 +682,38 @@ ImpellerTexture ImpellerTextureCreateWithOpenGLTextureHandleNew(
-       .Leak();
+@@ -75,7 +80,9 @@ DEFINE_PEER_GETTER(ParagraphStyle, ImpellerParagraphStyle);
+ DEFINE_PEER_GETTER(Path, ImpellerPath);
+ DEFINE_PEER_GETTER(PathBuilder, ImpellerPathBuilder);
+ DEFINE_PEER_GETTER(Surface, ImpellerSurface);
++#if IMPELLER_ENABLE_VULKAN
+ DEFINE_PEER_GETTER(SwapchainVK, ImpellerVulkanSwapchain);
++#endif  // IMPELLER_ENABLE_VULKAN
+ DEFINE_PEER_GETTER(Texture, ImpellerTexture);
+ DEFINE_PEER_GETTER(TypographyContext, ImpellerTypographyContext);
+ 
+@@ -189,7 +196,7 @@ bool ImpellerContextGetVulkanInfo(ImpellerContext IMPELLER_NONNULL context,
+       ->GetInfo(*out_vulkan_info);
+ #else   // IMPELLER_ENABLE_VULKAN
+   VALIDATION_LOG << "Vulkan not available.";
+-  return nullptr;
++  return false;
+ #endif  // IMPELLER_ENABLE_VULKAN
  }
  
+@@ -222,7 +229,12 @@ void ImpellerVulkanSwapchainRelease(ImpellerVulkanSwapchain swapchain) {
+ IMPELLER_EXTERN_C
+ ImpellerSurface ImpellerVulkanSwapchainAcquireNextSurfaceNew(
+     ImpellerVulkanSwapchain swapchain) {
++#if IMPELLER_ENABLE_VULKAN
+   return GetPeer(swapchain)->AcquireNextSurface().Leak();
++#else   // IMPELLER_ENABLE_VULKAN
++  VALIDATION_LOG << "Vulkan not available.";
++  return nullptr;
++#endif  // IMPELLER_ENABLE_VULKAN
+ }
+ 
+ IMPELLER_EXTERN_C ImpellerDisplayListBuilder
+@@ -643,6 +655,7 @@ ImpellerTexture ImpellerTextureCreateWithOpenGLTextureHandleNew(
+     ImpellerContext context,
+     const ImpellerTextureDescriptor* descriptor,
+     uint64_t external_gl_handle) {
++#if IMPELLER_ENABLE_OPENGLES
+   auto impeller_context = GetPeer(context)->GetContext();
+   if (impeller_context->GetBackendType() !=
+       impeller::Context::BackendType::kOpenGLES) {
+@@ -675,8 +688,44 @@ ImpellerTexture ImpellerTextureCreateWithOpenGLTextureHandleNew(
+   return Create<Texture>(impeller::Context::BackendType::kOpenGLES,
+                          std::move(texture))
+       .Leak();
++#else   // IMPELLER_ENABLE_OPENGLES
++  VALIDATION_LOG << "OpenGL ES not available.";
++  return nullptr;
++#endif  // IMPELLER_ENABLE_OPENGLES
++}
++
 +IMPELLER_EXTERN_C
 +ImpellerTexture ImpellerTextureCreateWithMetalTextureNew(
 +    ImpellerContext context,
@@ -495,13 +573,32 @@ index 601df5cd..7c4a47b4 100644
 +  VALIDATION_LOG << "Metal unavailable.";
 +  return nullptr;
 +#endif  // IMPELLER_ENABLE_METAL
-+}
-+
+ }
+ 
 +
  IMPELLER_EXTERN_C
  void ImpellerTextureRetain(ImpellerTexture texture) {
    ObjectBase::SafeRetain(texture);
-@@ -765,6 +802,33 @@ ImpellerSurface ImpellerSurfaceCreateWrappedMetalDrawableNew(
+@@ -689,6 +738,7 @@ void ImpellerTextureRelease(ImpellerTexture texture) {
+ 
+ IMPELLER_EXTERN_C
+ uint64_t ImpellerTextureGetOpenGLHandle(ImpellerTexture texture) {
++#if IMPELLER_ENABLE_OPENGLES
+   auto interop_texture = GetPeer(texture);
+   if (interop_texture->GetBackendType() !=
+       impeller::Context::BackendType::kOpenGLES) {
+@@ -698,6 +748,10 @@ uint64_t ImpellerTextureGetOpenGLHandle(ImpellerTexture texture) {
+   return TextureGLES::Cast(*interop_texture->GetTexture())
+       .GetGLHandle()
+       .value_or(0u);
++#else   // IMPELLER_ENABLE_OPENGLES
++  VALIDATION_LOG << "OpenGL ES not available.";
++  return 0u;
++#endif  // IMPELLER_ENABLE_OPENGLES
+ }
+ 
+ IMPELLER_EXTERN_C
+@@ -765,6 +819,33 @@ ImpellerSurface ImpellerSurfaceCreateWrappedMetalDrawableNew(
  #endif  // IMPELLER_ENABLE_METAL
  }
  
@@ -535,7 +632,7 @@ index 601df5cd..7c4a47b4 100644
  IMPELLER_EXTERN_C void ImpellerSurfaceRetain(ImpellerSurface surface) {
    ObjectBase::SafeRetain(surface);
  }
-@@ -1602,4 +1666,79 @@ void ImpellerFragmentProgramRelease(ImpellerFragmentProgram fragment_program) {
+@@ -1602,4 +1683,79 @@ void ImpellerFragmentProgramRelease(ImpellerFragmentProgram fragment_program) {
    ObjectBase::SafeRelease(fragment_program);
  }
  
