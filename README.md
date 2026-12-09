@@ -1,0 +1,38 @@
+# impeller-natives
+
+Flutter's Impeller renderer as a standalone library (its C interop API, `impeller.h`) for every platform
+[Platform.Maui.Impeller](https://github.com/shinyorg/mauiplatforms/tree/main/docs/impeller) runs on. It's built from
+**upstream [flutter/flutter](https://github.com/flutter/flutter)** at the commit pinned in `flutter.lock.json`, plus
+the patches in `patches/`.
+
+| Target | Output |
+|---|---|
+| `osx-arm64`, `osx-x64` | `lib/libimpeller.dylib` (install name `@rpath/libimpeller.dylib`) |
+| `ios` | `frameworks/ios/impeller.framework` (device) and `frameworks/iossimulator/impeller.framework` (arm64 + x64) |
+| `linux-x64`, `linux-arm64` | `lib/libimpeller.so` |
+| `android-arm64`, `android-arm`, `android-x64` | `lib/libimpeller.so` |
+| `browser-wasm` | `lib/libimpeller.a`, built with the Emscripten of .NET's wasm-tools workload so it links into a .NET app's `dotnet.native.wasm` |
+
+Each archive also holds `include/impeller.h`, `include/impeller.hpp`, `licenses/` and `build-info.json`.
+
+## Patches
+
+| Patch | What it adds |
+|---|---|
+| `0001-interop-font-faces-glyph-blobs-offscreen-metal` | `ImpellerFontFace` (a face of a font file, from bytes, with variation instances), `ImpellerGlyphBlob` (pre-shaped, positioned glyphs) and `ImpellerDisplayListBuilderDrawGlyphBlob`, for apps that shape text themselves (HarfBuzz); offscreen surfaces with pixel readback and their texture (`ImpellerSurfaceCreateOffscreenNew`, `ImpellerSurfaceGetTextureNew`, `ImpellerSurfaceReadPixels`); Metal texture import (`ImpellerTextureCreateWithMetalTextureNew`, BGRA8888); a root pass that honors `LoadAction::kLoad` (partial repaint into a preserved surface). `IMPELLER_VERSION_PATCH` becomes 2000. |
+| `0002-wasm-static-interop-library` | A single-threaded wasm toolchain that builds the interop as a static library (wasm exceptions, as .NET's runtime links with), and the GLES3 shaders WebGL2 needs. |
+
+## Building locally
+
+```bash
+python3 scripts/checkout.py --target desktop     # or android / ios / web; clones depot_tools, syncs, applies patches/
+python3 scripts/build.py osx-arm64               # release/impeller-local-osx-arm64.tar.gz
+```
+
+Linux targets build on Linux. `browser-wasm` needs .NET 11 with `dotnet workload install wasm-tools`.
+
+## Releases
+
+The **Build Impeller** workflow builds every target and publishes a release tagged
+`<flutter version>-<sha10>-p<patches hash8>` with a `SHA256SUMS` file. Platform.Maui.Impeller pins one release in
+`eng/impeller/impeller.lock.json`.

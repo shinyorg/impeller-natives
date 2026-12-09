@@ -1,0 +1,115 @@
+name: Build Impeller
+
+# Builds Impeller's interop library for every target from the upstream Flutter commit in flutter.lock.json plus
+# patches/, and publishes them as one GitHub Release tagged <flutter version>-<sha10>-p<patches hash8>, with a
+# SHA256SUMS file. Runs when started by hand, or for a push to main that changes the pin, the patches or the scripts.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+    - flutter.lock.json
+    - patches/**
+    - scripts/**
+    - .github/workflows/build.yml
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+    - uses: actions/checkout@v4
+    - id: tag
+      run: |
+        version=$(python3 -c 'import json; print(json.load(open("flutter.lock.json"))["version"])')
+        sha=$(python3 -c 'import json; print(json.load(open("flutter.lock.json"))["sha"][:10])')
+        patches=$(cat patches/*.patch | sha256sum | cut -c1-8)
+        echo "tag=$version-$sha-p$patches" >> "$GITHUB_OUTPUT"
+        echo "Release $version-$sha-p$patches"
+
+  build:
+    name: ${{ matrix.target }}
+    needs: resolve
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - { target: osx-arm64, runner: macos-15, deps: desktop }
+        - { target: osx-x64, runner: macos-15, deps: desktop }
+        - { target: ios, runner: macos-15, deps: ios }
+        - { target: linux-x64, runner: ubuntu-24.04, deps: desktop }
+        - { target: linux-arm64, runner: ubuntu-24.04-arm, deps: desktop }
+        - { target: android-arm64, runner: ubuntu-24.04, deps: android }
+        - { target: android-arm, runner: ubuntu-24.04, deps: android }
+        - { target: android-x64, runner: ubuntu-24.04, deps: android }
+        - { target: browser-wasm, runner: macos-15, deps: web }
+    steps:
+    - name: Free disk space (Linux)
+      if: runner.os == 'Linux'
+      run: |
+        sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift \
+          /usr/lib/jvm /opt/hostedtoolcache/CodeQL /usr/local/share/chromium || true
+        df -h /
+
+    - uses: actions/checkout@v4
+
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+
+    - uses: actions/setup-dotnet@v4
+      if: matrix.target == 'browser-wasm'
+      with:
+        dotnet-version: "11.0.x"
+
+    - name: .NET wasm-tools (Emscripten for browser-wasm)
+      if: matrix.target == 'browser-wasm'
+      run: dotnet workload install wasm-tools
+
+    - name: Checkout Flutter
+      run: python scripts/checkout.py --target ${{ matrix.deps }}
+
+    - name: Build
+      run: python scripts/build.py ${{ matrix.target }} --tag ${{ needs.resolve.outputs.tag }}
+
+    - uses: actions/upload-artifact@v4
+      with:
+        name: impeller-${{ matrix.target }}
+        path: release/*.tar.gz
+        if-no-files-found: error
+        compression-level: 0
+
+  release:
+    needs: [resolve, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+    - uses: actions/checkout@v4
+
+    - uses: actions/download-artifact@v4
+      with:
+        path: release
+        merge-multiple: true
+
+    - name: Checksums
+      working-directory: release
+      run: sha256sum *.tar.gz > SHA256SUMS && cat SHA256SUMS
+
+    - name: Create the release
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TAG: ${{ needs.resolve.outputs.tag }}
+      run: |
+        if gh release view "$TAG" > /dev/null 2>&1; then echo "$TAG already released"; exit 0; fi
+        gh release create "$TAG" --title "$TAG" --target "$GITHUB_SHA" \
+          --notes "Impeller interop libraries from flutter/flutter $(python3 -c 'import json; d=json.load(open("flutter.lock.json")); print(d["version"], d["sha"])') with patches/." \
+          release/*.tar.gz release/SHA256SUMS

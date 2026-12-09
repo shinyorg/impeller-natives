@@ -1,0 +1,7 @@
+{
+  "comment": "The upstream Flutter commit the natives are built from (flutter/flutter, stable), before patches/.",
+  "repository": "flutter/flutter",
+  "ref": "stable",
+  "version": "3.50.2",
+  "sha": "7ba05ddf9b7af365a5d690bd7c42718d74a17a75"
+}

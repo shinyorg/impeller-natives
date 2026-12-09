@@ -1,0 +1,1067 @@
+diff --git a/engine/src/flutter/impeller/entity/inline_pass_context.cc b/engine/src/flutter/impeller/entity/inline_pass_context.cc
+index 3bb9e39c..5f165a63 100644
+--- a/engine/src/flutter/impeller/entity/inline_pass_context.cc
++++ b/engine/src/flutter/impeller/entity/inline_pass_context.cc
+@@ -109,9 +109,11 @@ const std::shared_ptr<RenderPass>& InlinePassContext::GetRenderPass() {
+ 
+   if (pass_count_ > 0) {
+     color0.load_action = is_msaa ? LoadAction::kClear : LoadAction::kLoad;
+-  } else {
++  } else if (is_msaa || color0.load_action != LoadAction::kLoad) {
+     color0.load_action = LoadAction::kClear;
+   }
++  // Otherwise a single-sampled target that asks to keep its contents (a
++  // retained offscreen surface) is drawn over, not cleared.
+ 
+   color0.store_action =
+       is_msaa ? StoreAction::kMultisampleResolve : StoreAction::kStore;
+diff --git a/engine/src/flutter/impeller/toolkit/interop/BUILD.gn b/engine/src/flutter/impeller/toolkit/interop/BUILD.gn
+index dddfeefa..592ba6ce 100644
+--- a/engine/src/flutter/impeller/toolkit/interop/BUILD.gn
++++ b/engine/src/flutter/impeller/toolkit/interop/BUILD.gn
+@@ -39,12 +39,16 @@ impeller_component("interop_base") {
+     "dl.h",
+     "dl_builder.cc",
+     "dl_builder.h",
++    "font_face.cc",
++    "font_face.h",
+     "formats.cc",
+     "formats.h",
+     "fragment_program.cc",
+     "fragment_program.h",
+     "glyph_info.cc",
+     "glyph_info.h",
++    "glyph_blob.cc",
++    "glyph_blob.h",
+     "image_filter.cc",
+     "image_filter.h",
+     "line_metrics.cc",
+@@ -83,6 +87,7 @@ impeller_component("interop_base") {
+     "//flutter/display_list",
+     "//flutter/fml",
+     "//flutter/txt",
++    "../../typographer/backends/skia:typographer_skia_backend",
+   ]
+ }
+ 
+diff --git a/engine/src/flutter/impeller/toolkit/interop/backend/metal/BUILD.gn b/engine/src/flutter/impeller/toolkit/interop/backend/metal/BUILD.gn
+index 55f443c9..73af271b 100644
+--- a/engine/src/flutter/impeller/toolkit/interop/backend/metal/BUILD.gn
++++ b/engine/src/flutter/impeller/toolkit/interop/backend/metal/BUILD.gn
+@@ -11,5 +11,7 @@ impeller_component("metal") {
+     "context_mtl.mm",
+     "surface_mtl.h",
+     "surface_mtl.mm",
++    "texture_mtl.h",
++    "texture_mtl.mm",
+   ]
+ }
+diff --git a/engine/src/flutter/impeller/toolkit/interop/backend/metal/texture_mtl.h b/engine/src/flutter/impeller/toolkit/interop/backend/metal/texture_mtl.h
+new file mode 100644
+index 00000000..c373bdde
+--- /dev/null
++++ b/engine/src/flutter/impeller/toolkit/interop/backend/metal/texture_mtl.h
+@@ -0,0 +1,26 @@
++// Copyright 2013 The Flutter Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef FLUTTER_IMPELLER_TOOLKIT_INTEROP_BACKEND_METAL_TEXTURE_MTL_H_
++#define FLUTTER_IMPELLER_TOOLKIT_INTEROP_BACKEND_METAL_TEXTURE_MTL_H_
++
++#include <memory>
++
++#include "impeller/core/texture.h"
++#include "impeller/core/texture_descriptor.h"
++
++namespace impeller::interop {
++
++//------------------------------------------------------------------------------
++/// Wraps an MTLTexture (id<MTLTexture>, retained while the texture lives) for
++/// sampling, without a copy: video and camera frames from a
++/// CVMetalTextureCache.
++///
++std::shared_ptr<impeller::Texture> WrapMetalTexture(
++    const TextureDescriptor& descriptor,
++    void* metal_texture);
++
++}  // namespace impeller::interop
++
++#endif  // FLUTTER_IMPELLER_TOOLKIT_INTEROP_BACKEND_METAL_TEXTURE_MTL_H_
+diff --git a/engine/src/flutter/impeller/toolkit/interop/backend/metal/texture_mtl.mm b/engine/src/flutter/impeller/toolkit/interop/backend/metal/texture_mtl.mm
+new file mode 100644
+index 00000000..41188ad4
+--- /dev/null
++++ b/engine/src/flutter/impeller/toolkit/interop/backend/metal/texture_mtl.mm
+@@ -0,0 +1,23 @@
++// Copyright 2013 The Flutter Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "impeller/toolkit/interop/backend/metal/texture_mtl.h"
++
++#include <Metal/Metal.h>
++
++#include "impeller/renderer/backend/metal/texture_mtl.h"
++
++namespace impeller::interop {
++
++std::shared_ptr<impeller::Texture> WrapMetalTexture(
++    const TextureDescriptor& descriptor,
++    void* metal_texture) {
++  if (metal_texture == nullptr) {
++    return nullptr;
++  }
++  return impeller::TextureMTL::Wrapper(
++      descriptor, (__bridge id<MTLTexture>)metal_texture);
++}
++
++}  // namespace impeller::interop
+diff --git a/engine/src/flutter/impeller/toolkit/interop/dl_builder.cc b/engine/src/flutter/impeller/toolkit/interop/dl_builder.cc
+index 5a24b567..aa364310 100644
+--- a/engine/src/flutter/impeller/toolkit/interop/dl_builder.cc
++++ b/engine/src/flutter/impeller/toolkit/interop/dl_builder.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "impeller/toolkit/interop/dl_builder.h"
+ 
++#include "impeller/display_list/dl_text_impeller.h"
++
+ #include "impeller/toolkit/interop/formats.h"
+ 
+ namespace impeller::interop {
+@@ -172,6 +174,13 @@ void DisplayListBuilder::DrawTextureRect(const Texture& texture,
+   );
+ }
+ 
++void DisplayListBuilder::DrawGlyphBlob(const GlyphBlob& blob,
++                                       Point point,
++                                       const Paint& paint) {
++  builder_.DrawText(flutter::DlTextImpeller::Make(blob.GetTextFrame()), point.x, point.y,
++                    paint.GetPaint());
++}
++
+ void DisplayListBuilder::DrawParagraph(const Paragraph& paragraph,
+                                        Point point) {
+   const auto& handle = paragraph.GetHandle();
+diff --git a/engine/src/flutter/impeller/toolkit/interop/dl_builder.h b/engine/src/flutter/impeller/toolkit/interop/dl_builder.h
+index a4117238..9707a1fd 100644
+--- a/engine/src/flutter/impeller/toolkit/interop/dl_builder.h
++++ b/engine/src/flutter/impeller/toolkit/interop/dl_builder.h
+@@ -11,6 +11,7 @@
+ #include "impeller/geometry/size.h"
+ #include "impeller/toolkit/interop/dl.h"
+ #include "impeller/toolkit/interop/formats.h"
++#include "impeller/toolkit/interop/glyph_blob.h"
+ #include "impeller/toolkit/interop/image_filter.h"
+ #include "impeller/toolkit/interop/impeller.h"
+ #include "impeller/toolkit/interop/object.h"
+@@ -110,6 +111,8 @@ class DisplayListBuilder final
+ 
+   void DrawParagraph(const Paragraph& paragraph, Point point);
+ 
++  void DrawGlyphBlob(const GlyphBlob& blob, Point point, const Paint& paint);
++
+   void DrawShadow(const Path& path,
+                   const flutter::DlColor& color,
+                   float elevation,
+diff --git a/engine/src/flutter/impeller/toolkit/interop/font_face.cc b/engine/src/flutter/impeller/toolkit/interop/font_face.cc
+new file mode 100644
+index 00000000..40c46e8f
+--- /dev/null
++++ b/engine/src/flutter/impeller/toolkit/interop/font_face.cc
+@@ -0,0 +1,69 @@
++// Copyright 2013 The Flutter Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "impeller/toolkit/interop/font_face.h"
++
++#include <vector>
++
++#include "flutter/txt/src/txt/platform.h"
++#include "impeller/base/validation.h"
++#include "third_party/skia/include/core/SkData.h"
++#include "third_party/skia/include/core/SkFontArguments.h"
++#include "third_party/skia/include/core/SkFontMgr.h"
++#include "third_party/skia/include/core/SkStream.h"
++
++namespace impeller::interop {
++
++ScopedObject<FontFace> FontFace::Make(std::unique_ptr<fml::Mapping> contents,
++                                      uint32_t face_index) {
++  if (!contents || contents->GetSize() == 0) {
++    VALIDATION_LOG << "No font data.";
++    return {};
++  }
++  auto* mapping = contents.release();
++  auto data = SkData::MakeWithProc(
++      mapping->GetMapping(), mapping->GetSize(),
++      [](const void*, void* context) {
++        delete reinterpret_cast<fml::Mapping*>(context);
++      },
++      mapping);
++  auto typeface = txt::GetDefaultFontManager()->makeFromStream(
++      std::make_unique<SkMemoryStream>(std::move(data)),
++      static_cast<int>(face_index));
++  if (!typeface) {
++    VALIDATION_LOG << "The font data has no usable face " << face_index << ".";
++    return {};
++  }
++  return Create<FontFace>(std::move(typeface));
++}
++
++FontFace::FontFace(sk_sp<SkTypeface> typeface)
++    : typeface_(std::move(typeface)) {}
++
++FontFace::~FontFace() = default;
++
++ScopedObject<FontFace> FontFace::MakeInstance(
++    const ImpellerFontVariation* variations,
++    uint32_t variation_count) const {
++  std::vector<SkFontArguments::VariationPosition::Coordinate> coordinates;
++  coordinates.reserve(variation_count);
++  for (uint32_t i = 0; i < variation_count; i++) {
++    coordinates.push_back({variations[i].axis_tag, variations[i].value});
++  }
++  SkFontArguments arguments;
++  arguments.setVariationDesignPosition(
++      {coordinates.data(), static_cast<int>(coordinates.size())});
++  auto instance = typeface_->makeClone(arguments);
++  if (!instance) {
++    VALIDATION_LOG << "The font face has no such variation instance.";
++    return {};
++  }
++  return Create<FontFace>(std::move(instance));
++}
++
++const sk_sp<SkTypeface>& FontFace::GetTypeface() const {
++  return typeface_;
++}
++
++}  // namespace impeller::interop
+diff --git a/engine/src/flutter/impeller/toolkit/interop/font_face.h b/engine/src/flutter/impeller/toolkit/interop/font_face.h
+new file mode 100644
+index 00000000..ea6fe328
+--- /dev/null
++++ b/engine/src/flutter/impeller/toolkit/interop/font_face.h
+@@ -0,0 +1,47 @@
++// Copyright 2013 The Flutter Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef FLUTTER_IMPELLER_TOOLKIT_INTEROP_FONT_FACE_H_
++#define FLUTTER_IMPELLER_TOOLKIT_INTEROP_FONT_FACE_H_
++
++#include <memory>
++
++#include "flutter/fml/mapping.h"
++#include "impeller/toolkit/interop/impeller.h"
++#include "impeller/toolkit/interop/object.h"
++#include "third_party/skia/include/core/SkTypeface.h"
++
++namespace impeller::interop {
++
++/**
++ * One face of a font file (a face of a collection), optionally at an instance
++ * of its variation axes. Glyphs of pre-shaped text are drawn with it (see
++ * GlyphBlob).
++ */
++class FontFace final
++    : public Object<FontFace, IMPELLER_INTERNAL_HANDLE_NAME(ImpellerFontFace)> {
++ public:
++  static ScopedObject<FontFace> Make(std::unique_ptr<fml::Mapping> contents,
++                                     uint32_t face_index);
++
++  explicit FontFace(sk_sp<SkTypeface> typeface);
++
++  ~FontFace() override;
++
++  FontFace(const FontFace&) = delete;
++
++  FontFace& operator=(const FontFace&) = delete;
++
++  ScopedObject<FontFace> MakeInstance(const ImpellerFontVariation* variations,
++                                      uint32_t variation_count) const;
++
++  const sk_sp<SkTypeface>& GetTypeface() const;
++
++ private:
++  sk_sp<SkTypeface> typeface_;
++};
++
++}  // namespace impeller::interop
++
++#endif  // FLUTTER_IMPELLER_TOOLKIT_INTEROP_FONT_FACE_H_
+diff --git a/engine/src/flutter/impeller/toolkit/interop/formats.h b/engine/src/flutter/impeller/toolkit/interop/formats.h
+index 9140dd21..bcbe7fe8 100644
+--- a/engine/src/flutter/impeller/toolkit/interop/formats.h
++++ b/engine/src/flutter/impeller/toolkit/interop/formats.h
+@@ -409,6 +409,8 @@ constexpr PixelFormat ToImpellerType(ImpellerPixelFormat format) {
+   switch (format) {
+     case kImpellerPixelFormatRGBA8888:
+       return PixelFormat::kR8G8B8A8UNormInt;
++    case kImpellerPixelFormatBGRA8888:
++      return PixelFormat::kB8G8R8A8UNormInt;
+   }
+   return PixelFormat::kR8G8B8A8UNormInt;
+ }
+diff --git a/engine/src/flutter/impeller/toolkit/interop/glyph_blob.cc b/engine/src/flutter/impeller/toolkit/interop/glyph_blob.cc
+new file mode 100644
+index 00000000..506572ea
+--- /dev/null
++++ b/engine/src/flutter/impeller/toolkit/interop/glyph_blob.cc
+@@ -0,0 +1,62 @@
++// Copyright 2013 The Flutter Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "impeller/toolkit/interop/glyph_blob.h"
++
++#include "impeller/base/validation.h"
++#include "impeller/typographer/backends/skia/text_frame_skia.h"
++#include "third_party/skia/include/core/SkFont.h"
++#include "third_party/skia/include/core/SkTextBlob.h"
++
++namespace impeller::interop {
++
++ScopedObject<GlyphBlob> GlyphBlob::Make(const FontFace& face,
++                                        const ImpellerGlyphBlobStyle& style,
++                                        const uint16_t* glyphs,
++                                        const ImpellerPoint* positions,
++                                        uint32_t glyph_count) {
++  if (glyph_count == 0 || glyphs == nullptr || positions == nullptr) {
++    VALIDATION_LOG << "A glyph blob needs at least one positioned glyph.";
++    return {};
++  }
++  SkFont font(face.GetTypeface(), style.font_size, style.scale_x,
++              style.skew_x);
++  font.setEmbolden(style.embolden);
++  font.setSubpixel(true);
++  font.setEdging(SkFont::Edging::kAntiAlias);
++  SkTextBlobBuilder builder;
++  const auto& run = builder.allocRunPos(font, static_cast<int>(glyph_count));
++  for (uint32_t i = 0; i < glyph_count; i++) {
++    run.glyphs[i] = glyphs[i];
++    run.points()[i] = SkPoint::Make(positions[i].x, positions[i].y);
++  }
++  auto blob = builder.make();
++  if (!blob) {
++    VALIDATION_LOG << "Couldn't make the glyph blob.";
++    return {};
++  }
++  auto frame = MakeTextFrameFromTextBlobSkia(blob);
++  if (!frame) {
++    VALIDATION_LOG << "Couldn't make a text frame of the glyph blob.";
++    return {};
++  }
++  return Create<GlyphBlob>(std::move(frame));
++}
++
++GlyphBlob::GlyphBlob(std::shared_ptr<TextFrame> frame)
++    : frame_(std::move(frame)) {}
++
++GlyphBlob::~GlyphBlob() = default;
++
++const std::shared_ptr<TextFrame>& GlyphBlob::GetTextFrame() const {
++  return frame_;
++}
++
++ImpellerRect GlyphBlob::GetBounds() const {
++  const auto bounds = frame_->GetBounds();
++  return ImpellerRect{bounds.GetX(), bounds.GetY(), bounds.GetWidth(),
++                      bounds.GetHeight()};
++}
++
++}  // namespace impeller::interop
+diff --git a/engine/src/flutter/impeller/toolkit/interop/glyph_blob.h b/engine/src/flutter/impeller/toolkit/interop/glyph_blob.h
+new file mode 100644
+index 00000000..ce675552
+--- /dev/null
++++ b/engine/src/flutter/impeller/toolkit/interop/glyph_blob.h
+@@ -0,0 +1,50 @@
++// Copyright 2013 The Flutter Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef FLUTTER_IMPELLER_TOOLKIT_INTEROP_GLYPH_BLOB_H_
++#define FLUTTER_IMPELLER_TOOLKIT_INTEROP_GLYPH_BLOB_H_
++
++#include <memory>
++
++#include "impeller/toolkit/interop/font_face.h"
++#include "impeller/toolkit/interop/impeller.h"
++#include "impeller/toolkit/interop/object.h"
++#include "impeller/typographer/text_frame.h"
++
++namespace impeller::interop {
++
++/**
++ * Pre-shaped text: glyphs of one font face at one size, each at its own
++ * position. Callers shape and lay out text themselves (with HarfBuzz, say) and
++ * hand Impeller the result.
++ */
++class GlyphBlob final
++    : public Object<GlyphBlob,
++                    IMPELLER_INTERNAL_HANDLE_NAME(ImpellerGlyphBlob)> {
++ public:
++  static ScopedObject<GlyphBlob> Make(const FontFace& face,
++                                      const ImpellerGlyphBlobStyle& style,
++                                      const uint16_t* glyphs,
++                                      const ImpellerPoint* positions,
++                                      uint32_t glyph_count);
++
++  explicit GlyphBlob(std::shared_ptr<TextFrame> frame);
++
++  ~GlyphBlob() override;
++
++  GlyphBlob(const GlyphBlob&) = delete;
++
++  GlyphBlob& operator=(const GlyphBlob&) = delete;
++
++  const std::shared_ptr<TextFrame>& GetTextFrame() const;
++
++  ImpellerRect GetBounds() const;
++
++ private:
++  std::shared_ptr<TextFrame> frame_;
++};
++
++}  // namespace impeller::interop
++
++#endif  // FLUTTER_IMPELLER_TOOLKIT_INTEROP_GLYPH_BLOB_H_
+diff --git a/engine/src/flutter/impeller/toolkit/interop/impeller.cc b/engine/src/flutter/impeller/toolkit/interop/impeller.cc
+index 601df5cd..7c4a47b4 100644
+--- a/engine/src/flutter/impeller/toolkit/interop/impeller.cc
++++ b/engine/src/flutter/impeller/toolkit/interop/impeller.cc
+@@ -18,7 +18,9 @@
+ #include "impeller/toolkit/interop/color_source.h"
+ #include "impeller/toolkit/interop/context.h"
+ #include "impeller/toolkit/interop/dl_builder.h"
++#include "impeller/toolkit/interop/font_face.h"
+ #include "impeller/toolkit/interop/formats.h"
++#include "impeller/toolkit/interop/glyph_blob.h"
+ #include "impeller/toolkit/interop/fragment_program.h"
+ #include "impeller/toolkit/interop/glyph_info.h"
+ #include "impeller/toolkit/interop/image_filter.h"
+@@ -43,6 +45,7 @@
+ #if IMPELLER_ENABLE_METAL
+ #include "impeller/toolkit/interop/backend/metal/context_mtl.h"
+ #include "impeller/toolkit/interop/backend/metal/surface_mtl.h"
++#include "impeller/toolkit/interop/backend/metal/texture_mtl.h"
+ #endif  // IMPELLER_ENABLE_METAL
+ 
+ #if IMPELLER_ENABLE_VULKAN
+@@ -63,7 +66,9 @@ DEFINE_PEER_GETTER(ColorSource, ImpellerColorSource);
+ DEFINE_PEER_GETTER(Context, ImpellerContext);
+ DEFINE_PEER_GETTER(DisplayList, ImpellerDisplayList);
+ DEFINE_PEER_GETTER(DisplayListBuilder, ImpellerDisplayListBuilder);
++DEFINE_PEER_GETTER(FontFace, ImpellerFontFace);
+ DEFINE_PEER_GETTER(FragmentProgram, ImpellerFragmentProgram);
++DEFINE_PEER_GETTER(GlyphBlob, ImpellerGlyphBlob);
+ DEFINE_PEER_GETTER(GlyphInfo, ImpellerGlyphInfo);
+ DEFINE_PEER_GETTER(ImageFilter, ImpellerImageFilter);
+ DEFINE_PEER_GETTER(LineMetrics, ImpellerLineMetrics);
+@@ -677,6 +682,38 @@ ImpellerTexture ImpellerTextureCreateWithOpenGLTextureHandleNew(
+       .Leak();
+ }
+ 
++IMPELLER_EXTERN_C
++ImpellerTexture ImpellerTextureCreateWithMetalTextureNew(
++    ImpellerContext context,
++    const ImpellerTextureDescriptor* descriptor,
++    void* metal_texture) {
++#if IMPELLER_ENABLE_METAL
++  if (!GetPeer(context)->IsMetal()) {
++    VALIDATION_LOG << "Context is not Metal.";
++    return nullptr;
++  }
++  TextureDescriptor desc;
++  desc.storage_mode = StorageMode::kDevicePrivate;
++  desc.type = TextureType::kTexture2D;
++  desc.format = ToImpellerType(descriptor->pixel_format);
++  desc.size = ToImpellerType(descriptor->size);
++  desc.mip_count = std::max(descriptor->mip_count, 1u);
++  desc.usage = TextureUsage::kShaderRead;
++  auto texture = WrapMetalTexture(desc, metal_texture);
++  if (!texture || !texture->IsValid()) {
++    VALIDATION_LOG << "Could not wrap the Metal texture.";
++    return nullptr;
++  }
++  return Create<Texture>(impeller::Context::BackendType::kMetal,
++                         std::move(texture))
++      .Leak();
++#else   // IMPELLER_ENABLE_METAL
++  VALIDATION_LOG << "Metal unavailable.";
++  return nullptr;
++#endif  // IMPELLER_ENABLE_METAL
++}
++
++
+ IMPELLER_EXTERN_C
+ void ImpellerTextureRetain(ImpellerTexture texture) {
+   ObjectBase::SafeRetain(texture);
+@@ -765,6 +802,33 @@ ImpellerSurface ImpellerSurfaceCreateWrappedMetalDrawableNew(
+ #endif  // IMPELLER_ENABLE_METAL
+ }
+ 
++IMPELLER_EXTERN_C
++ImpellerSurface ImpellerSurfaceCreateOffscreenNew(ImpellerContext context,
++                                                  const ImpellerISize* size,
++                                                  bool preserve_contents) {
++  return SurfaceOffscreen::Make(*GetPeer(context), ToImpellerType(*size),
++                                preserve_contents)
++      .Leak();
++}
++
++IMPELLER_EXTERN_C
++ImpellerTexture ImpellerSurfaceGetTextureNew(ImpellerSurface surface) {
++  auto texture = GetPeer(surface)->GetColorTexture();
++  if (!texture ||
++      !(texture->GetTextureDescriptor().usage & TextureUsage::kShaderRead)) {
++    VALIDATION_LOG << "The surface's texture can't be sampled.";
++    return nullptr;
++  }
++  return Create<Texture>(GetPeer(surface)->GetBackendType(), texture).Leak();
++}
++
++IMPELLER_EXTERN_C
++bool ImpellerSurfaceReadPixels(ImpellerSurface surface,
++                               uint8_t* pixels,
++                               uint64_t length) {
++  return GetPeer(surface)->ReadPixels(pixels, length);
++}
++
+ IMPELLER_EXTERN_C void ImpellerSurfaceRetain(ImpellerSurface surface) {
+   ObjectBase::SafeRetain(surface);
+ }
+@@ -1602,4 +1666,79 @@ void ImpellerFragmentProgramRelease(ImpellerFragmentProgram fragment_program) {
+   ObjectBase::SafeRelease(fragment_program);
+ }
+ 
++
++IMPELLER_EXTERN_C
++ImpellerFontFace ImpellerFontFaceCreateWithContentsNew(
++    const ImpellerMapping* contents,
++    void* contents_on_release_user_data,
++    uint32_t face_index) {
++  auto wrapped_contents = std::make_unique<fml::NonOwnedMapping>(
++      contents->data,    // data ptr
++      contents->length,  // data length
++      [on_release = contents->on_release, contents_on_release_user_data](auto,
++                                                                         auto) {
++        if (on_release) {
++          on_release(contents_on_release_user_data);
++        }
++      }  // release callback
++  );
++  return FontFace::Make(std::move(wrapped_contents), face_index).Leak();
++}
++
++IMPELLER_EXTERN_C
++ImpellerFontFace ImpellerFontFaceCreateInstanceNew(
++    ImpellerFontFace face,
++    const ImpellerFontVariation* variations,
++    uint32_t variation_count) {
++  return GetPeer(face)
++      ->MakeInstance(variations, variations ? variation_count : 0u)
++      .Leak();
++}
++
++IMPELLER_EXTERN_C
++void ImpellerFontFaceRetain(ImpellerFontFace face) {
++  ObjectBase::SafeRetain(face);
++}
++
++IMPELLER_EXTERN_C
++void ImpellerFontFaceRelease(ImpellerFontFace face) {
++  ObjectBase::SafeRelease(face);
++}
++
++IMPELLER_EXTERN_C
++ImpellerGlyphBlob ImpellerGlyphBlobCreateNew(ImpellerFontFace face,
++                                             const ImpellerGlyphBlobStyle* style,
++                                             const uint16_t* glyphs,
++                                             const ImpellerPoint* positions,
++                                             uint32_t glyph_count) {
++  return GlyphBlob::Make(*GetPeer(face), *style, glyphs, positions,
++                         glyph_count)
++      .Leak();
++}
++
++IMPELLER_EXTERN_C
++void ImpellerGlyphBlobGetBounds(ImpellerGlyphBlob blob,
++                                ImpellerRect* out_bounds) {
++  *out_bounds = GetPeer(blob)->GetBounds();
++}
++
++IMPELLER_EXTERN_C
++void ImpellerGlyphBlobRetain(ImpellerGlyphBlob blob) {
++  ObjectBase::SafeRetain(blob);
++}
++
++IMPELLER_EXTERN_C
++void ImpellerGlyphBlobRelease(ImpellerGlyphBlob blob) {
++  ObjectBase::SafeRelease(blob);
++}
++
++IMPELLER_EXTERN_C
++void ImpellerDisplayListBuilderDrawGlyphBlob(ImpellerDisplayListBuilder builder,
++                                             ImpellerGlyphBlob blob,
++                                             const ImpellerPoint* point,
++                                             ImpellerPaint paint) {
++  GetPeer(builder)->DrawGlyphBlob(*GetPeer(blob), ToImpellerType(*point),
++                                  *GetPeer(paint));
++}
++
+ }  // namespace impeller::interop
+diff --git a/engine/src/flutter/impeller/toolkit/interop/impeller.h b/engine/src/flutter/impeller/toolkit/interop/impeller.h
+index 440f83aa..5dde7e42 100644
+--- a/engine/src/flutter/impeller/toolkit/interop/impeller.h
++++ b/engine/src/flutter/impeller/toolkit/interop/impeller.h
+@@ -83,7 +83,7 @@ IMPELLER_EXTERN_C_BEGIN
+ #define IMPELLER_VERSION_VARIANT 1
+ #define IMPELLER_VERSION_MAJOR 1
+ #define IMPELLER_VERSION_MINOR 4
+-#define IMPELLER_VERSION_PATCH 0
++#define IMPELLER_VERSION_PATCH 2000
+ 
+ //------------------------------------------------------------------------------
+ /// The current Impeller API version.
+@@ -325,6 +325,22 @@ IMPELLER_DEFINE_HANDLE(ImpellerVulkanSwapchain);
+ ///
+ IMPELLER_DEFINE_HANDLE(ImpellerFragmentProgram);
+ 
++//------------------------------------------------------------------------------
++/// One face of a font file (a face of a collection), optionally at an instance
++/// of its variation axes, for drawing pre-shaped glyphs.
++///
++/// @see      `ImpellerFontFaceCreateWithContentsNew`
++///
++IMPELLER_DEFINE_HANDLE(ImpellerFontFace);
++
++//------------------------------------------------------------------------------
++/// Pre-shaped text: glyphs of one font face at one size, each at its own
++/// position, ready to draw.
++///
++/// @see      `ImpellerGlyphBlobCreateNew`
++///
++IMPELLER_DEFINE_HANDLE(ImpellerGlyphBlob);
++
+ //------------------------------------------------------------------------------
+ // Signatures
+ //------------------------------------------------------------------------------
+@@ -423,6 +439,9 @@ typedef enum ImpellerStrokeJoin {
+ 
+ typedef enum ImpellerPixelFormat {
+   kImpellerPixelFormatRGBA8888,
++  /// BGRA, 8 bits per channel: what Apple's video and camera frames hold. For
++  /// textures wrapped from the platform (`ImpellerTextureCreateWithMetalTextureNew`).
++  kImpellerPixelFormatBGRA8888,
+ } ImpellerPixelFormat;
+ 
+ typedef enum ImpellerTextureSampling {
+@@ -629,6 +648,29 @@ typedef struct ImpellerMapping {
+   ImpellerCallback IMPELLER_NULLABLE on_release;
+ } ImpellerMapping;
+ 
++//------------------------------------------------------------------------------
++/// A position on one variation axis of a font (`wght`, `opsz`, ...).
++///
++typedef struct ImpellerFontVariation {
++  /// The axis' OpenType tag, big-endian ('w' << 24 | 'g' << 16 | ...).
++  uint32_t axis_tag;
++  float value;
++} ImpellerFontVariation;
++
++//------------------------------------------------------------------------------
++/// How a glyph blob's glyphs are sized and slanted.
++///
++typedef struct ImpellerGlyphBlobStyle {
++  /// The font size, in the blob's units.
++  float font_size;
++  /// Horizontal scale of the glyphs (1 for none).
++  float scale_x;
++  /// Horizontal skew (synthetic oblique), e.g. -0.25; 0 for none.
++  float skew_x;
++  /// Synthetic bold (for a face that has no bold of its own).
++  bool embolden;
++} ImpellerGlyphBlobStyle;
++
+ typedef struct ImpellerContextVulkanSettings {
+   void* IMPELLER_NULLABLE user_data;
+   ImpellerVulkanProcAddressCallback IMPELLER_NONNULL proc_address_callback;
+@@ -883,6 +925,54 @@ ImpellerSurfaceCreateWrappedMetalDrawableNew(
+ ///
+ /// @param[in]  surface  The surface.
+ ///
++//------------------------------------------------------------------------------
++/// @brief      Create a surface over a texture of its own, RGBA8888 and
++///             premultiplied, for rendering off screen. Draw display lists into
++///             it, read its pixels back with `ImpellerSurfaceReadPixels`, or
++///             draw its texture (`ImpellerSurfaceGetTextureNew`) elsewhere.
++///
++/// @param[in]  context            The context.
++/// @param[in]  size               The size in pixels.
++/// @param[in]  preserve_contents  When true, each display list draws over what
++///                                the surface already holds instead of over a
++///                                cleared surface (partial repaints).
++///
++/// @return     The surface if one could be created, NULL otherwise.
++///
++IMPELLER_EXPORT IMPELLER_NODISCARD ImpellerSurface IMPELLER_NULLABLE
++ImpellerSurfaceCreateOffscreenNew(ImpellerContext IMPELLER_NONNULL context,
++                                  const ImpellerISize* IMPELLER_NONNULL size,
++                                  bool preserve_contents);
++
++//------------------------------------------------------------------------------
++/// @brief      The texture a surface renders into, to draw it in another
++///             display list. Valid for offscreen surfaces; NULL for surfaces
++///             whose texture can't be sampled.
++///
++/// @param[in]  surface  The surface.
++///
++/// @return     A new reference to the texture, or NULL.
++///
++IMPELLER_EXPORT IMPELLER_NODISCARD ImpellerTexture IMPELLER_NULLABLE
++ImpellerSurfaceGetTextureNew(ImpellerSurface IMPELLER_NONNULL surface);
++
++//------------------------------------------------------------------------------
++/// @brief      Copy what a surface holds into `pixels`, waiting for the GPU to
++///             finish. Rows are tightly packed (width * 4 bytes) in the
++///             surface's pixel format: RGBA8888 premultiplied for offscreen
++///             surfaces.
++///
++/// @param[in]  surface  The surface.
++/// @param      pixels   The destination.
++/// @param[in]  length   The destination's size in bytes.
++///
++/// @return     True if the pixels were copied.
++///
++IMPELLER_EXPORT
++bool ImpellerSurfaceReadPixels(ImpellerSurface IMPELLER_NONNULL surface,
++                               uint8_t* IMPELLER_NONNULL pixels,
++                               uint64_t length);
++
+ IMPELLER_EXPORT
+ void ImpellerSurfaceRetain(ImpellerSurface IMPELLER_NULLABLE surface);
+ 
+@@ -1366,6 +1456,30 @@ ImpellerTextureCreateWithOpenGLTextureHandleNew(
+     uint64_t handle  // transfer-in ownership
+ );
+ 
++//------------------------------------------------------------------------------
++/// @brief      Create a texture over an externally created Metal texture
++///             (`id<MTLTexture>`), without a copy. Impeller retains the texture
++///             for as long as it uses it; the caller keeps its own reference.
++///
++///             The texture must belong to the context's Metal device and be
++///             usable for sampling. Typical sources are CVMetalTextureCache
++///             (video and camera frames, `kImpellerPixelFormatBGRA8888`).
++///
++///             If the context is not a Metal context, this call will always
++///             fail.
++///
++/// @param[in]  context        The context.
++/// @param[in]  descriptor     The texture's format and size.
++/// @param[in]  metal_texture  The `id<MTLTexture>`.
++///
++/// @return     The texture if one could be created, NULL otherwise.
++///
++IMPELLER_EXPORT IMPELLER_NODISCARD ImpellerTexture IMPELLER_NULLABLE
++ImpellerTextureCreateWithMetalTextureNew(
++    ImpellerContext IMPELLER_NONNULL context,
++    const ImpellerTextureDescriptor* IMPELLER_NONNULL descriptor,
++    void* IMPELLER_NONNULL metal_texture);
++
+ //------------------------------------------------------------------------------
+ /// @brief      Retain a strong reference to the object. The object can be NULL
+ ///             in which case this method is a no-op.
+@@ -2284,6 +2398,22 @@ void ImpellerDisplayListBuilderDrawShadow(
+     bool occluder_is_transparent,
+     float device_pixel_ratio);
+ 
++//------------------------------------------------------------------------------
++/// @brief      Draw a glyph blob (pre-shaped text) with its origin at the
++///             given point, filled or stroked with the paint.
++///
++/// @param[in]  builder  The builder.
++/// @param[in]  blob     The glyph blob.
++/// @param[in]  point    Where the blob's origin goes.
++/// @param[in]  paint    The paint.
++///
++IMPELLER_EXPORT
++void ImpellerDisplayListBuilderDrawGlyphBlob(
++    ImpellerDisplayListBuilder IMPELLER_NONNULL builder,
++    ImpellerGlyphBlob IMPELLER_NONNULL blob,
++    const ImpellerPoint* IMPELLER_NONNULL point,
++    ImpellerPaint IMPELLER_NONNULL paint);
++
+ //------------------------------------------------------------------------------
+ // Display List Builder: Drawing Textures
+ //------------------------------------------------------------------------------
+@@ -3126,6 +3256,71 @@ IMPELLER_EXPORT
+ ImpellerTextDirection ImpellerGlyphInfoGetTextDirection(
+     ImpellerGlyphInfo IMPELLER_NONNULL glyph_info);
+ 
++//------------------------------------------------------------------------------
++// Font Faces and Glyph Blobs
++//------------------------------------------------------------------------------
++
++//------------------------------------------------------------------------------
++/// @brief      Create a font face from the contents of a font file (TrueType,
++///             OpenType or a collection).
++///
++/// @param[in]  contents     The font file's bytes. They must stay valid until
++///                          the release callback is invoked.
++/// @param[in]  contents_on_release_user_data  The user data for that callback.
++/// @param[in]  face_index   Which face of a collection (0 for a single font).
++///
++/// @return     The font face, or NULL when the data has no usable face.
++///
++IMPELLER_EXPORT IMPELLER_NODISCARD ImpellerFontFace IMPELLER_NULLABLE
++ImpellerFontFaceCreateWithContentsNew(
++    const ImpellerMapping* IMPELLER_NONNULL contents,
++    void* IMPELLER_NULLABLE contents_on_release_user_data,
++    uint32_t face_index);
++
++//------------------------------------------------------------------------------
++/// @brief      Create an instance of a variable font face at the given axis
++///             positions (axes not given stay at their defaults).
++///
++/// @return     The instance, or NULL when the face can't make it.
++///
++IMPELLER_EXPORT IMPELLER_NODISCARD ImpellerFontFace IMPELLER_NULLABLE
++ImpellerFontFaceCreateInstanceNew(
++    ImpellerFontFace IMPELLER_NONNULL face,
++    const ImpellerFontVariation* IMPELLER_NULLABLE variations,
++    uint32_t variation_count);
++
++IMPELLER_EXPORT
++void ImpellerFontFaceRetain(ImpellerFontFace IMPELLER_NULLABLE face);
++
++IMPELLER_EXPORT
++void ImpellerFontFaceRelease(ImpellerFontFace IMPELLER_NULLABLE face);
++
++//------------------------------------------------------------------------------
++/// @brief      Create a glyph blob: `glyph_count` glyphs of the face, each at
++///             its position (relative to the blob's origin, baseline at y).
++///
++/// @return     The glyph blob, or NULL when it can't be made.
++///
++IMPELLER_EXPORT IMPELLER_NODISCARD ImpellerGlyphBlob IMPELLER_NULLABLE
++ImpellerGlyphBlobCreateNew(ImpellerFontFace IMPELLER_NONNULL face,
++                           const ImpellerGlyphBlobStyle* IMPELLER_NONNULL style,
++                           const uint16_t* IMPELLER_NONNULL glyphs,
++                           const ImpellerPoint* IMPELLER_NONNULL positions,
++                           uint32_t glyph_count);
++
++//------------------------------------------------------------------------------
++/// @brief      The conservative bounds of a glyph blob's glyphs.
++///
++IMPELLER_EXPORT
++void ImpellerGlyphBlobGetBounds(ImpellerGlyphBlob IMPELLER_NONNULL blob,
++                                ImpellerRect* IMPELLER_NONNULL out_bounds);
++
++IMPELLER_EXPORT
++void ImpellerGlyphBlobRetain(ImpellerGlyphBlob IMPELLER_NULLABLE blob);
++
++IMPELLER_EXPORT
++void ImpellerGlyphBlobRelease(ImpellerGlyphBlob IMPELLER_NULLABLE blob);
++
+ IMPELLER_EXTERN_C_END
+ 
+ // NOLINTEND(google-objc-function-naming)
+diff --git a/engine/src/flutter/impeller/toolkit/interop/impeller.hpp b/engine/src/flutter/impeller/toolkit/interop/impeller.hpp
+index 5be036cf..850787ce 100644
+--- a/engine/src/flutter/impeller/toolkit/interop/impeller.hpp
++++ b/engine/src/flutter/impeller/toolkit/interop/impeller.hpp
+@@ -26,7 +26,7 @@
+ 
+ // Tripping this assertion means that the C++ wrapper needs to be updated to
+ // account for impeller.h changes as necessary.
+-static_assert(IMPELLER_VERSION == IMPELLER_MAKE_VERSION(1, 1, 4, 0),
++static_assert(IMPELLER_VERSION == IMPELLER_MAKE_VERSION(1, 1, 4, 2000),
+               "C++ bindings must be for the same version as the C API.");
+ 
+ namespace IMPELLER_HPP_NAMESPACE {
+@@ -203,13 +203,17 @@ struct Proc {
+   PROC(ImpellerPathGetBounds)                                     \
+   PROC(ImpellerPathRelease)                                       \
+   PROC(ImpellerPathRetain)                                        \
++  PROC(ImpellerSurfaceCreateOffscreenNew)                         \
+   PROC(ImpellerSurfaceCreateWrappedFBONew)                        \
+   PROC(ImpellerSurfaceCreateWrappedMetalDrawableNew)              \
+   PROC(ImpellerSurfaceDrawDisplayList)                            \
++  PROC(ImpellerSurfaceGetTextureNew)                              \
+   PROC(ImpellerSurfacePresent)                                    \
++  PROC(ImpellerSurfaceReadPixels)                                 \
+   PROC(ImpellerSurfaceRelease)                                    \
+   PROC(ImpellerSurfaceRetain)                                     \
+   PROC(ImpellerTextureCreateWithContentsNew)                      \
++  PROC(ImpellerTextureCreateWithMetalTextureNew)                  \
+   PROC(ImpellerTextureCreateWithOpenGLTextureHandleNew)           \
+   PROC(ImpellerTextureGetOpenGLHandle)                            \
+   PROC(ImpellerTextureRelease)                                    \
+diff --git a/engine/src/flutter/impeller/toolkit/interop/surface.cc b/engine/src/flutter/impeller/toolkit/interop/surface.cc
+index 81730a77..7a50bd36 100644
+--- a/engine/src/flutter/impeller/toolkit/interop/surface.cc
++++ b/engine/src/flutter/impeller/toolkit/interop/surface.cc
+@@ -4,7 +4,15 @@
+ 
+ #include "impeller/toolkit/interop/surface.h"
+ 
++#include <cstring>
++
++#include "flutter/fml/synchronization/waitable_event.h"
+ #include "impeller/base/validation.h"
++#include "impeller/core/device_buffer.h"
++#include "impeller/renderer/blit_pass.h"
++#include "impeller/renderer/command_buffer.h"
++#include "impeller/renderer/command_queue.h"
++#include "impeller/renderer/render_target.h"
+ #include "impeller/display_list/aiks_context.h"
+ #include "impeller/display_list/dl_dispatcher.h"
+ #include "impeller/toolkit/interop/formats.h"
+@@ -47,4 +55,93 @@ bool Surface::Present() const {
+   return surface_->Present();
+ }
+ 
++impeller::Context::BackendType Surface::GetBackendType() const {
++  return context_->GetContext()->GetBackendType();
++}
++
++std::shared_ptr<impeller::Texture> Surface::GetColorTexture() const {
++  if (!IsValid()) {
++    return nullptr;
++  }
++  return surface_->GetRenderTarget().GetRenderTargetTexture();
++}
++
++bool Surface::ReadPixels(uint8_t* pixels, uint64_t length) const {
++  auto texture = GetColorTexture();
++  if (!texture || pixels == nullptr) {
++    VALIDATION_LOG << "The surface has no readable texture.";
++    return false;
++  }
++  const auto size = texture->GetTextureDescriptor().GetByteSizeOfBaseMipLevel();
++  if (length < size) {
++    VALIDATION_LOG << "The pixel buffer is too small.";
++    return false;
++  }
++  auto context = context_->GetContext();
++  DeviceBufferDescriptor buffer_desc;
++  buffer_desc.storage_mode = StorageMode::kHostVisible;
++  buffer_desc.readback = true;
++  buffer_desc.size = size;
++  auto buffer = context->GetResourceAllocator()->CreateBuffer(buffer_desc);
++  if (!buffer) {
++    VALIDATION_LOG << "Could not allocate the readback buffer.";
++    return false;
++  }
++  auto command_buffer = context->CreateCommandBuffer();
++  auto pass = command_buffer->CreateBlitPass();
++  if (!pass->AddCopy(texture, buffer) || !pass->EncodeCommands()) {
++    VALIDATION_LOG << "Could not encode the readback.";
++    return false;
++  }
++  auto latch = std::make_shared<fml::AutoResetWaitableEvent>();
++  auto completed = std::make_shared<bool>(false);
++  auto status = context->GetCommandQueue()->Submit(
++      {command_buffer},
++      [latch, completed](CommandBuffer::Status status) {
++        *completed = status == CommandBuffer::Status::kCompleted;
++        latch->Signal();
++      });
++  if (!status.ok()) {
++    VALIDATION_LOG << "Could not submit the readback.";
++    return false;
++  }
++  if (latch->WaitWithTimeout(fml::TimeDelta::FromSeconds(10)) || !*completed) {
++    VALIDATION_LOG << "The readback did not complete.";
++    return false;
++  }
++  buffer->Invalidate();
++  std::memcpy(pixels, buffer->OnGetContents(), size);
++  return true;
++}
++
++ScopedObject<SurfaceOffscreen> SurfaceOffscreen::Make(Context& context,
++                                             ISize size,
++                                             bool preserve_contents) {
++  if (!context.IsValid() || size.IsEmpty()) {
++    VALIDATION_LOG << "Invalid context or size for an offscreen surface.";
++    return {};
++  }
++  auto impeller_context = context.GetContext();
++  RenderTargetAllocator allocator(impeller_context->GetResourceAllocator());
++  auto color = RenderTarget::kDefaultColorAttachmentConfig;
++  color.load_action =
++      preserve_contents ? LoadAction::kLoad : LoadAction::kClear;
++  auto target = allocator.CreateOffscreen(
++      *impeller_context, size, 1, "Interop Offscreen", color,
++      RenderTarget::kDefaultStencilAttachmentConfig, nullptr, nullptr,
++      PixelFormat::kR8G8B8A8UNormInt);
++  if (!target.IsValid()) {
++    VALIDATION_LOG << "Could not create the offscreen render target.";
++    return {};
++  }
++  auto surface = std::make_shared<impeller::Surface>(target);
++  return Create<SurfaceOffscreen>(context, std::move(surface));
++}
++
++SurfaceOffscreen::SurfaceOffscreen(Context& context,
++                                   std::shared_ptr<impeller::Surface> surface)
++    : Surface(context, std::move(surface)) {}
++
++SurfaceOffscreen::~SurfaceOffscreen() = default;
++
+ }  // namespace impeller::interop
+diff --git a/engine/src/flutter/impeller/toolkit/interop/surface.h b/engine/src/flutter/impeller/toolkit/interop/surface.h
+index eb346770..bf4e2a5c 100644
+--- a/engine/src/flutter/impeller/toolkit/interop/surface.h
++++ b/engine/src/flutter/impeller/toolkit/interop/surface.h
+@@ -30,6 +30,20 @@ class Surface
+ 
+   bool Present() const;
+ 
++  //----------------------------------------------------------------------------
++  /// The texture the surface renders into (its color attachment, after any
++  /// resolve), or null when it has none that can be read.
++  ///
++  std::shared_ptr<impeller::Texture> GetColorTexture() const;
++
++  //----------------------------------------------------------------------------
++  /// Copies the color texture into `pixels` (rows tightly packed in the
++  /// texture's pixel format), waiting for the GPU.
++  ///
++  bool ReadPixels(uint8_t* pixels, uint64_t length) const;
++
++  impeller::Context::BackendType GetBackendType() const;
++
+  protected:
+   explicit Surface(Context& context,
+                    std::shared_ptr<impeller::Surface> surface);
+@@ -40,6 +54,22 @@ class Surface
+   bool is_valid_ = false;
+ };
+ 
++//------------------------------------------------------------------------------
++/// A surface over a texture of its own: offscreen rendering (snapshots, and
++/// frames kept between draws when created to preserve its contents).
++///
++class SurfaceOffscreen final : public Surface {
++ public:
++  static ScopedObject<SurfaceOffscreen> Make(Context& context,
++                                    ISize size,
++                                    bool preserve_contents);
++
++  SurfaceOffscreen(Context& context,
++                   std::shared_ptr<impeller::Surface> surface);
++
++  ~SurfaceOffscreen() override;
++};
++
+ }  // namespace impeller::interop
+ 
+ #endif  // FLUTTER_IMPELLER_TOOLKIT_INTEROP_SURFACE_H_

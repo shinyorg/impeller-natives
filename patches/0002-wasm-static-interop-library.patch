@@ -1,0 +1,159 @@
+diff --git a/engine/src/BUILD.gn b/engine/src/BUILD.gn
+index 97d92e17..37900b81 100644
+--- a/engine/src/BUILD.gn
++++ b/engine/src/BUILD.gn
+@@ -5,7 +5,10 @@
+ group("default") {
+   testonly = true
+   if (target_os == "wasm") {
+-    deps = [ "//flutter/wasm" ]
++    deps = [
++      "//flutter/wasm",
++      "//flutter/wasm:impeller_interop",
++    ]
+   } else {
+     deps = [ "//flutter" ]
+   }
+diff --git a/engine/src/build/config/compiler/BUILD.gn b/engine/src/build/config/compiler/BUILD.gn
+index ad938db2..b62c566c 100644
+--- a/engine/src/build/config/compiler/BUILD.gn
++++ b/engine/src/build/config/compiler/BUILD.gn
+@@ -308,6 +308,13 @@ config("compiler") {
+   }
+ 
+   if (is_wasm) {
++    if (wasm_exceptions) {
++      cflags += [
++        "-fwasm-exceptions",
++        "-sWASM_LEGACY_EXCEPTIONS=0",
++        "-sSUPPORT_LONGJMP=wasm",
++      ]
++    }
+     if (wasm_use_workers) {
+       cflags += [ "-sWASM_WORKERS=1" ]
+       ldflags += [ "-sWASM_WORKERS=1" ]
+@@ -769,6 +776,19 @@ if (is_win) {
+       "-Wno-unused-variable",
+ 
+       "-Wno-sign-conversion",
++
++      # Newer Emscripten / clang than Flutter's pinned emsdk (wasm apps link
++      # with their own toolchain, e.g. .NET's): deprecated Emscripten version
++      # macros in Skia's GL headers, and warnings later clangs added.
++      "-Wno-deprecated-pragma",
++      "-Wno-nontrivial-memcall",
++      "-Wno-unqualified-std-cast-call",
++      "-Wno-unknown-warning-option",
++      "-Wno-unused-template",
++
++      # HarfBuzz turns -Wunused-template (and others) back into errors with
++      # pragmas, which later clangs raise.
++      "-DHB_NO_PRAGMA_GCC_DIAGNOSTIC_ERROR",
+     ]
+   }
+ 
+diff --git a/engine/src/build/toolchain/wasm.gni b/engine/src/build/toolchain/wasm.gni
+index e2515b7f..0c750975 100644
+--- a/engine/src/build/toolchain/wasm.gni
++++ b/engine/src/build/toolchain/wasm.gni
+@@ -12,6 +12,11 @@ declare_args() {
+   emsdk_dir = rebase_path("//flutter/prebuilts/emsdk")
+ 
+   wasm_use_workers = false
++
++  # Compile with WebAssembly exception handling (the new, non-legacy proposal)
++  # and setjmp/longjmp on top of it, as hosts that link with
++  # -fwasm-exceptions expect (.NET's WebAssembly runtime).
++  wasm_exceptions = false
+   wasm_shared_memory = false
+   wasm_use_dwarf = false
+ }
+diff --git a/engine/src/flutter/impeller/toolkit/interop/backend/gles/context_gles.cc b/engine/src/flutter/impeller/toolkit/interop/backend/gles/context_gles.cc
+index cbdfc78c..39b51938 100644
+--- a/engine/src/flutter/impeller/toolkit/interop/backend/gles/context_gles.cc
++++ b/engine/src/flutter/impeller/toolkit/interop/backend/gles/context_gles.cc
+@@ -5,8 +5,15 @@
+ #include "impeller/toolkit/interop/backend/gles/context_gles.h"
+ 
+ #include "impeller/base/validation.h"
++#if defined(__EMSCRIPTEN__)
++// WebGL2 is OpenGL ES 3: wasm builds compile only the GLES3 shader libraries.
++#include "impeller/entity/gles3/entity_shaders_gles.h"
++#include "impeller/entity/gles3/framebuffer_blend_shaders_gles.h"
++#include "impeller/entity/gles3/modern_shaders_gles.h"
++#else
+ #include "impeller/entity/gles/entity_shaders_gles.h"
+ #include "impeller/entity/gles/framebuffer_blend_shaders_gles.h"
++#endif
+ #include "impeller/renderer/backend/gles/context_gles.h"
+ 
+ namespace impeller::interop {
+@@ -20,12 +27,24 @@ ScopedObject<Context> ContextGLES::Create(
+     return {};
+   }
+   std::vector<std::shared_ptr<fml::Mapping>> shader_mappings = {
++#if defined(__EMSCRIPTEN__)
++      std::make_shared<fml::NonOwnedMapping>(
++          impeller_entity_shaders_gles3_data,
++          impeller_entity_shaders_gles3_length),
++      std::make_shared<fml::NonOwnedMapping>(
++          impeller_framebuffer_blend_shaders_gles3_data,
++          impeller_framebuffer_blend_shaders_gles3_length),
++      std::make_shared<fml::NonOwnedMapping>(
++          impeller_modern_shaders_gles3_data,
++          impeller_modern_shaders_gles3_length),
++#else
+       std::make_shared<fml::NonOwnedMapping>(
+           impeller_entity_shaders_gles_data,
+           impeller_entity_shaders_gles_length),
+       std::make_shared<fml::NonOwnedMapping>(
+           impeller_framebuffer_blend_shaders_gles_data,
+           impeller_framebuffer_blend_shaders_gles_length),
++#endif
+   };
+   auto impeller_context = impeller::ContextGLES::Create(
+       Flags{}, std::move(proc_table), shader_mappings, false);
+diff --git a/engine/src/flutter/third_party/canvaskit/BUILD.gn b/engine/src/flutter/third_party/canvaskit/BUILD.gn
+index 84952e64..61ad97f1 100644
+--- a/engine/src/flutter/third_party/canvaskit/BUILD.gn
++++ b/engine/src/flutter/third_party/canvaskit/BUILD.gn
+@@ -148,6 +148,25 @@ template("skwasm_toolchain") {
+   }
+ }
+ 
++# The standalone Impeller interop library for wasm apps that link it statically
++# (a .NET WebAssembly app's dotnet.native.wasm): single-threaded, no image codecs
++# (the app decodes), ICU built in for the typography APIs.
++wasm_toolchain("impeller_interop") {
++  extra_toolchain_args = {
++    skia_use_icu = true
++    skia_use_client_icu = false
++    skia_use_libjpeg_turbo_decode = false
++    skia_use_libpng_decode = false
++    skia_use_libwebp_decode = false
++    skia_use_no_png_encode = true
++    skia_use_libpng_encode = false
++    wasm_use_workers = false
++    wasm_prioritize_size = true
++    wasm_exceptions = true
++
++  }
++}
++
+ skwasm_toolchain("skwasm") {
+   skwasm_is_heavy = false
+ }
+diff --git a/engine/src/flutter/wasm/BUILD.gn b/engine/src/flutter/wasm/BUILD.gn
+index ccd1ef84..c086f42c 100644
+--- a/engine/src/flutter/wasm/BUILD.gn
++++ b/engine/src/flutter/wasm/BUILD.gn
+@@ -12,3 +12,9 @@ import("//flutter/common/config.gni")
+ group("wasm") {
+   deps = [ "//flutter/web_sdk:flutter_web_sdk_archive" ]
+ }
++
++# The standalone Impeller interop library as a static library for wasm apps
++# (single-threaded toolchain, see //flutter/third_party/canvaskit).
++group("impeller_interop") {
++  deps = [ "//flutter/impeller/toolkit/interop:static_library(//flutter/third_party/canvaskit:impeller_interop)" ]
++}
