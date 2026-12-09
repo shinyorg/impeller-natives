@@ -5,7 +5,7 @@ licenses/ and build-info.json.
 
     python3 scripts/build.py <target> [--tag TAG] [--skip-build]
 
-Targets: osx-arm64 osx-x64 ios linux-x64 linux-arm64 android-arm64 android-arm android-x64 browser-wasm.
+Targets: osx-arm64 osx-x64 ios android-arm64 android-arm android-x64 browser-wasm.
 "ios" builds the device slice and both simulator slices and packages impeller.framework for each
 (frameworks/ios, frameworks/iossimulator). browser-wasm is a static library built with the Emscripten of .NET's
 wasm-tools workload, so it links into a .NET app's dotnet.native.wasm.
@@ -43,8 +43,6 @@ SLICES = {
     "ios-arm64": (["--ios"], "ios_release_arm64", "libimpeller.dylib"),
     "iossimulator-arm64": (["--ios", "--simulator", "--simulator-cpu", "arm64"], "ios_release_sim_arm64", "libimpeller.dylib"),
     "iossimulator-x64": (["--ios", "--simulator", "--simulator-cpu", "x64"], "ios_release_sim_x64", "libimpeller.dylib"),
-    "linux-x64": (["--linux", "--linux-cpu", "x64", "--gn-args", "angle_use_wayland=false"], "linux_release_x64", "libimpeller.so"),
-    "linux-arm64": (["--linux", "--linux-cpu", "arm64", "--gn-args", "angle_use_wayland=false"], "linux_release_arm64", "libimpeller.so"),
     "android-arm64": (["--android", "--android-cpu", "arm64"], "android_release_arm64", "libimpeller.so"),
     "android-arm": (["--android", "--android-cpu", "arm"], "android_release_arm", "libimpeller.so"),
     "android-x64": (["--android", "--android-cpu", "x64"], "android_release_x64", "libimpeller.so"),

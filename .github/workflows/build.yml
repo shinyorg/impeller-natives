@@ -45,8 +45,6 @@ jobs:
         - { target: osx-arm64, runner: macos-15, deps: desktop }
         - { target: osx-x64, runner: macos-15, deps: desktop }
         - { target: ios, runner: macos-15, deps: ios }
-        - { target: linux-x64, runner: ubuntu-24.04, deps: desktop }
-        - { target: linux-arm64, runner: ubuntu-24.04-arm, deps: desktop }
         - { target: android-arm64, runner: ubuntu-24.04, deps: android }
         - { target: android-arm, runner: ubuntu-24.04, deps: android }
         - { target: android-x64, runner: ubuntu-24.04, deps: android }

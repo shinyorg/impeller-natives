@@ -9,7 +9,6 @@ the patches in `patches/`.
 |---|---|
 | `osx-arm64`, `osx-x64` | `lib/libimpeller.dylib` (install name `@rpath/libimpeller.dylib`) |
 | `ios` | `frameworks/ios/impeller.framework` (device) and `frameworks/iossimulator/impeller.framework` (arm64 + x64) |
-| `linux-x64`, `linux-arm64` | `lib/libimpeller.so` |
 | `android-arm64`, `android-arm`, `android-x64` | `lib/libimpeller.so` |
 | `browser-wasm` | `lib/libimpeller.a`, built with the Emscripten of .NET's wasm-tools workload so it links into a .NET app's `dotnet.native.wasm` |
 
@@ -29,7 +28,7 @@ python3 scripts/checkout.py --target desktop     # or android / ios / web; clone
 python3 scripts/build.py osx-arm64               # release/impeller-local-osx-arm64.tar.gz
 ```
 
-Linux targets build on Linux. `browser-wasm` needs .NET 11 with `dotnet workload install wasm-tools`.
+Linux isn't built yet (it comes back with Wayland support). `browser-wasm` needs .NET 11 with `dotnet workload install wasm-tools`.
 
 ## Releases
 
