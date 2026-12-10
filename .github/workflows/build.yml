@@ -45,6 +45,14 @@ jobs:
         - { target: osx-arm64, runner: macos-15, deps: desktop }
         - { target: osx-x64, runner: macos-15, deps: desktop }
         - { target: ios, runner: macos-15, deps: ios }
+        # Linux: x64 is the engine's host build on an x64 machine, arm64 its --linux-cpu arm64 host build on an arm64
+        # one (both leave ANGLE's X11/Wayland off, so no Wayland checkout; libimpeller.so links only the C library).
+        - { target: linux-x64, runner: ubuntu-24.04, deps: linux }
+        - { target: linux-arm64, runner: ubuntu-24.04-arm, deps: linux }
+        # Windows: impeller.dll plus ANGLE's libEGL.dll / libGLESv2.dll (Direct3D 11), host builds on x64 (arm64 is
+        # --windows-cpu arm64 from the same x64 machine, as Flutter builds its Windows arm64 engine).
+        - { target: win-x64, runner: windows-2025, deps: windows }
+        - { target: win-arm64, runner: windows-2025, deps: windows }
         - { target: android-arm64, runner: ubuntu-24.04, deps: android }
         - { target: android-arm, runner: ubuntu-24.04, deps: android }
         - { target: android-x64, runner: ubuntu-24.04, deps: android }
@@ -56,6 +64,14 @@ jobs:
         sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift \
           /usr/lib/jvm /opt/hostedtoolcache/CodeQL /usr/local/share/chromium || true
         df -h /
+
+    - name: Long paths and Defender (Windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        git config --system core.longpaths true
+        Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction SilentlyContinue
+        Get-PSDrive C, D -ErrorAction SilentlyContinue
 
     - uses: actions/checkout@v4
 

@@ -2,17 +2,19 @@
 """Checks out the pinned upstream Flutter commit (flutter.lock.json) into ./flutter with its engine dependencies, and
 applies patches/ in order.
 
-    python3 scripts/checkout.py [--target android|web|ios|desktop]...
+    python3 scripts/checkout.py [--target android|web|ios|desktop|linux|windows]...
 
 The checkout is shallow (no history). Re-running resets ./flutter to the pinned commit and applies the patches again.
 --target adds the dependencies a target needs beyond the default (the Android SDK and NDK for android, nothing extra
-for the rest: the web build uses .NET's Emscripten, see build.py).
+for the rest: the web build uses .NET's Emscripten, see build.py). linux and windows are the same as desktop (the
+host's own dependencies come with it); run them on that OS.
 """
 
 import argparse
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 
@@ -22,9 +24,19 @@ DEPOT_TOOLS = ROOT / "toolchains" / "depot_tools"
 DEPOT_TOOLS_URL = "https://chromium.googlesource.com/chromium/tools/depot_tools.git"
 
 
+def resolve(args, env):
+    """On Windows, depot_tools' commands are .bat files, which CreateProcess only finds with their extension."""
+    args = [str(a) for a in args]
+    if os.name == "nt":
+        found = shutil.which(args[0], path=(env or os.environ).get("PATH"))
+        if found:
+            args[0] = found
+    return args
+
+
 def run(args, cwd=None, env=None):
     print("+ " + " ".join(str(a) for a in args), file=sys.stderr, flush=True)
-    subprocess.run([str(a) for a in args], cwd=cwd, env=env, check=True)
+    subprocess.run(resolve(args, env), cwd=cwd, env=env, check=True)
 
 
 def tool_env():
@@ -56,7 +68,10 @@ def checkout(lock):
 
 
 def write_gclient(targets):
-    custom_vars = {"download_android_deps": "android" in targets, "download_emsdk": False}
+    # Host-specific dependencies follow the machine (Linux sysroots on Linux, the Windows toolchain hooks on Windows).
+    # The Fuchsia SDK, which Linux x64 machines would fetch by default, isn't needed for any target here.
+    custom_vars = {"download_android_deps": "android" in targets, "download_emsdk": False,
+                   "download_fuchsia_deps": False}
     solution = {
         "name": ".",
         "url": "https://github.com/flutter/flutter.git",
@@ -78,7 +93,7 @@ def apply_patches():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--target", action="append", default=[], choices=["android", "web", "ios", "desktop"])
+    parser.add_argument("--target", action="append", default=[], choices=["android", "web", "ios", "desktop", "linux", "windows"])
     parser.add_argument("--no-sync", action="store_true", help="skip gclient sync (dependencies already there)")
     args = parser.parse_args()
 

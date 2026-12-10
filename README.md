@@ -9,6 +9,8 @@ the patches in `patches/`.
 |---|---|
 | `osx-arm64`, `osx-x64` | `lib/libimpeller.dylib` (install name `@rpath/libimpeller.dylib`) |
 | `ios` | `frameworks/ios/impeller.framework` (device) and `frameworks/iossimulator/impeller.framework` (arm64 + x64) |
+| `linux-x64`, `linux-arm64` | `lib/libimpeller.so` (links only the C library: the same file serves X11 and Wayland) |
+| `win-x64`, `win-arm64` | `lib/impeller.dll`, with ANGLE's `lib/libEGL.dll` and `lib/libGLESv2.dll` (OpenGL ES on Direct3D 11) from the same tree |
 | `android-arm64`, `android-arm`, `android-x64` | `lib/libimpeller.so` |
 | `browser-wasm` | `lib/libimpeller.a`, built with the Emscripten of .NET's wasm-tools workload so it links into a .NET app's `dotnet.native.wasm` |
 
@@ -28,7 +30,16 @@ python3 scripts/checkout.py --target desktop     # or android / ios / web; clone
 python3 scripts/build.py osx-arm64               # release/impeller-local-osx-arm64.tar.gz
 ```
 
-Linux isn't built yet (it comes back with Wayland support). `browser-wasm` needs .NET 11 with `dotnet workload install wasm-tools`.
+Linux targets build on Linux (`--target linux`): `linux-x64` is the engine's host build, so it needs an x64 machine (or
+an amd64 container); `linux-arm64` builds on arm64 or x64. Neither needs a Wayland checkout: for host builds the
+engine's gn script turns ANGLE's X11 and Wayland backends off. From a Mac, `docker/linux.Dockerfile` is a Linux machine
+for both (`--platform linux/amd64` for x64), on a separate copy of the repo, since a gclient sync on Linux swaps the
+Mac's host tools in the shared CIPD root.
+
+Windows targets build on Windows (`--target windows`) with Visual Studio 2022's C++ tools (x64 and ARM64) and the
+Windows SDK with its Debugging Tools; `DEPOT_TOOLS_WIN_TOOLCHAIN=0` is set by the scripts.
+
+`browser-wasm` needs .NET 11 with `dotnet workload install wasm-tools`.
 
 ## Releases
 

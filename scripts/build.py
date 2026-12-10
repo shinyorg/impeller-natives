@@ -5,7 +5,15 @@ licenses/ and build-info.json.
 
     python3 scripts/build.py <target> [--tag TAG] [--skip-build]
 
-Targets: osx-arm64 osx-x64 ios android-arm64 android-arm android-x64 browser-wasm.
+Targets: osx-arm64 osx-x64 ios linux-x64 linux-arm64 android-arm64 android-arm android-x64 browser-wasm.
+linux-x64 and linux-arm64 build on a Linux machine of either architecture, the way Flutter's own Linux builds are
+configured: linux-x64 is the engine's host build (no --linux, target x64) and linux-arm64 is --linux --linux-cpu arm64,
+which the engine's gn script also treats as a host build. Both leave ANGLE's X11 and Wayland backends off (the gn
+script sets angle_use_x11/angle_use_wayland to false for host builds: ANGLE is only needed for SwiftShader there), so
+the graph needs no Wayland checkout, and libimpeller.so depends on no display server: GL comes through the host's
+proc-address callback, so the same library runs under X11 and Wayland.
+win-x64 and win-arm64 build on Windows (Visual Studio 2022 C++ tools, Windows SDK with Debugging Tools) and package
+impeller.dll with ANGLE's libEGL.dll and libGLESv2.dll (OpenGL ES on Direct3D 11) built from the same tree.
 "ios" builds the device slice and both simulator slices and packages impeller.framework for each
 (frameworks/ios, frameworks/iossimulator). browser-wasm is a static library built with the Emscripten of .NET's
 wasm-tools workload, so it links into a .NET app's dotnet.native.wasm.
@@ -43,20 +51,43 @@ SLICES = {
     "ios-arm64": (["--ios"], "ios_release_arm64", "libimpeller.dylib"),
     "iossimulator-arm64": (["--ios", "--simulator", "--simulator-cpu", "arm64"], "ios_release_sim_arm64", "libimpeller.dylib"),
     "iossimulator-x64": (["--ios", "--simulator", "--simulator-cpu", "x64"], "ios_release_sim_x64", "libimpeller.dylib"),
+    "linux-x64": ([], "host_release", "libimpeller.so"),
+    "linux-arm64": (["--linux", "--linux-cpu", "arm64"], "linux_release_arm64", "libimpeller.so"),
     "android-arm64": (["--android", "--android-cpu", "arm64"], "android_release_arm64", "libimpeller.so"),
     "android-arm": (["--android", "--android-cpu", "arm"], "android_release_arm", "libimpeller.so"),
     "android-x64": (["--android", "--android-cpu", "x64"], "android_release_x64", "libimpeller.so"),
 }
-TARGETS = sorted(list(k for k in SLICES if not k.startswith("ios")) + ["ios", "browser-wasm"])
+
+# Windows: the engine's host builds (target x64 by default, --windows-cpu arm64), on a Windows machine with Visual
+# Studio 2022's C++ tools and the Windows SDK (with its Debugging Tools). Besides impeller.dll, ANGLE's libEGL.dll and
+# libGLESv2.dll from the same tree: Impeller's OpenGL ES backend on Direct3D 11, which also runs in VMs without Vulkan.
+WINDOWS = {
+    "win-x64": ([], "host_release"),
+    "win-arm64": (["--windows-cpu", "arm64"], "host_release_arm64"),
+}
+WINDOWS_TARGETS = [SHARED, "flutter/third_party/angle:libEGL", "flutter/third_party/angle:libGLESv2"]
+WINDOWS_LIBRARIES = ["impeller.dll", "libEGL.dll", "libGLESv2.dll"]
+
+TARGETS = sorted(list(k for k in SLICES if not k.startswith("ios")) + list(WINDOWS) + ["ios", "browser-wasm"])
 
 # The Emscripten of .NET's wasm-tools workload (the one apps link with).
 DOTNET_EMSCRIPTEN = "6.0.2"
 WASM_ARCHIVE = "impeller_interop/obj/flutter/impeller/toolkit/interop/libimpeller.a"
 
 
+def resolve(args, env):
+    """On Windows, depot_tools' commands are .bat files, which CreateProcess only finds with their extension."""
+    args = [str(a) for a in args]
+    if os.name == "nt":
+        found = shutil.which(args[0], path=(env or os.environ).get("PATH"))
+        if found:
+            args[0] = found
+    return args
+
+
 def run(args, cwd=None, env=None, capture=False):
     print("+ " + " ".join(str(a) for a in args), file=sys.stderr, flush=True)
-    result = subprocess.run([str(a) for a in args], cwd=cwd, env=env, check=True, text=True,
+    result = subprocess.run(resolve(args, env), cwd=cwd, env=env, check=True, text=True,
                             stdout=subprocess.PIPE if capture else None)
     return result.stdout if capture else ""
 
@@ -92,9 +123,11 @@ def sha256(path):
 
 
 def gn_and_ninja(gn_args, out_name, target, env):
+    targets = target if isinstance(target, list) else [target]
     run([sys.executable, ENGINE / "flutter" / "tools" / "gn"] + gn_args + COMMON_GN + ["--target-dir", out_name],
         cwd=ENGINE, env=env)
-    run(["ninja", "-C", ENGINE / "out" / out_name, target], cwd=ENGINE, env=env)
+    jobs = ["-j", os.environ["IMPELLER_NINJA_JOBS"]] if os.environ.get("IMPELLER_NINJA_JOBS") else []
+    run(["ninja", "-C", ENGINE / "out" / out_name] + jobs + targets, cwd=ENGINE, env=env)
     return ENGINE / "out" / out_name
 
 
@@ -118,9 +151,27 @@ def exported(library):
                   capture=True)
     elif library.suffix == ".dylib" or library.suffix == "":
         out = run(["xcrun", "nm", "-gU", "-j", library], capture=True)
+    elif library.suffix == ".dll":
+        out = run([llvm_tool("llvm-readobj"), "--coff-exports", library], capture=True)
+        out = "\n".join(re.findall(r"Name:\s*(\S+)", out))
     else:
         out = run([llvm_tool("llvm-nm"), "-D", "--defined-only", "--format=just-symbols", library], capture=True)
     return {s.strip().lstrip("_") for s in out.splitlines() if s.strip().lstrip("_").startswith("Impeller")}
+
+
+# What a Linux libimpeller.so may link: the C library only. X11, Wayland, EGL or GL libraries here would tie it to one
+# display server (GL comes through the host's proc-address callback, so one library serves X11 and Wayland).
+LINUX_ALLOWED_NEEDED = {"libc.so.6", "libm.so.6", "libdl.so.2", "libpthread.so.0", "librt.so.1",
+                        "ld-linux-x86-64.so.2", "ld-linux-aarch64.so.1"}
+
+
+def check_linux_dependencies(library):
+    out = run([llvm_tool("llvm-readelf"), "--dynamic-table", library], capture=True)
+    needed = set(re.findall(r"\(NEEDED\)\s+Shared library: \[([^\]]+)\]", out))
+    extra = sorted(needed - LINUX_ALLOWED_NEEDED)
+    if extra:
+        fail("{} depends on more than the C library: {}".format(library.name, extra))
+    print("{} needs only {}".format(library.name, ", ".join(sorted(needed))), file=sys.stderr)
 
 
 def check_exports(library):
@@ -189,7 +240,7 @@ def build_wasm(skip):
 def strip(library, target):
     if target.startswith(("osx", "ios")):
         run(["xcrun", "strip", "-x", library])
-    elif target != "browser-wasm":
+    elif target != "browser-wasm" and not target.startswith("win"):
         run([llvm_tool("llvm-strip"), "--strip-unneeded", library])
 
 
@@ -283,6 +334,20 @@ def main():
         package(target, args.tag, payload)
         return
 
+    if target in WINDOWS:
+        gn_args, out_name = WINDOWS[target]
+        out = ENGINE / "out" / out_name
+        if not skip:
+            out = gn_and_ninja(gn_args, out_name, WINDOWS_TARGETS, tool_env({"DEPOT_TOOLS_WIN_TOOLCHAIN": "0"}))
+
+        def windows_payload(work):
+            (work / "lib").mkdir()
+            for name in WINDOWS_LIBRARIES:
+                shutil.copy2(out / name, work / "lib" / name)
+            return check_exports(work / "lib" / "impeller.dll")
+        package(target, args.tag, windows_payload)
+        return
+
     library = build_wasm(skip) if target == "browser-wasm" else build_slice(target, skip)
 
     def payload(work):
@@ -293,6 +358,8 @@ def main():
         if target.startswith("osx"):
             run(["xcrun", "install_name_tool", "-id", "@rpath/libimpeller.dylib", copy])
             run(["codesign", "--force", "--sign", "-", copy])
+        if target.startswith("linux"):
+            check_linux_dependencies(copy)
         return check_exports(copy)
     package(target, args.tag, payload)
 
