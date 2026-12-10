@@ -124,7 +124,28 @@ jobs:
         GH_TOKEN: ${{ github.token }}
         TAG: ${{ needs.resolve.outputs.tag }}
       run: |
-        if gh release view "$TAG" > /dev/null 2>&1; then echo "$TAG already released"; exit 0; fi
+        if gh release view "$TAG" > /dev/null 2>&1; then
+          # Same Flutter commit and patches: the targets already released stay as they are (packages built from them
+          # keep verifying); targets new to this tag (a platform added by a scripts change) are added, and their
+          # checksums appended to SHA256SUMS.
+          existing=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+          gh release download "$TAG" --pattern SHA256SUMS --dir old
+          cp old/SHA256SUMS merged
+          added=0
+          for f in release/*.tar.gz; do
+            name=$(basename "$f")
+            if ! grep -qx "$name" <<< "$existing"; then
+              gh release upload "$TAG" "$f"
+              grep " $name\$" release/SHA256SUMS >> merged
+              added=$((added+1))
+            fi
+          done
+          if [ "$added" -gt 0 ]; then
+            mv merged SHA256SUMS && gh release upload "$TAG" SHA256SUMS --clobber && cat SHA256SUMS
+          fi
+          echo "$TAG already released; added $added target(s)"
+          exit 0
+        fi
         gh release create "$TAG" --title "$TAG" --target "$GITHUB_SHA" \
           --notes "Impeller interop libraries from flutter/flutter $(python3 -c 'import json; d=json.load(open("flutter.lock.json")); print(d["version"], d["sha"])') with patches/." \
           release/*.tar.gz release/SHA256SUMS
