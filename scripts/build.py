@@ -96,10 +96,27 @@ def fail(message):
     sys.exit("error: " + message)
 
 
+def visual_studio():
+    """Visual Studio 2022's folder for the engine's toolchain script (GYP_MSVS_OVERRIDE_PATH), found with vswhere:
+    the script only looks for the Community/Professional/Enterprise editions by name, not Build Tools."""
+    vswhere = pathlib.Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
+    if not vswhere.exists():
+        return None
+    out = subprocess.run([str(vswhere), "-latest", "-products", "*", "-version", "[17.0,18.0)",
+                          "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-property", "installationPath"],
+                         capture_output=True, text=True).stdout.strip()
+    return out.splitlines()[0] if out else None
+
+
 def tool_env(extra=None):
     env = dict(os.environ)
     env["PATH"] = str(DEPOT_TOOLS) + os.pathsep + env.get("PATH", "")
     env["DEPOT_TOOLS_UPDATE"] = "0"
+    if os.name == "nt":
+        env.setdefault("DEPOT_TOOLS_WIN_TOOLCHAIN", "0")
+        env.setdefault("GYP_MSVS_VERSION", "2022")
+        if "GYP_MSVS_OVERRIDE_PATH" not in env and visual_studio():
+            env["GYP_MSVS_OVERRIDE_PATH"] = visual_studio()
     env.update(extra or {})
     return env
 
