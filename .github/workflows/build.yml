@@ -50,9 +50,10 @@ jobs:
         - { target: linux-x64, runner: ubuntu-24.04, deps: linux }
         - { target: linux-arm64, runner: ubuntu-24.04-arm, deps: linux }
         # Windows: impeller.dll plus ANGLE's libEGL.dll / libGLESv2.dll (Direct3D 11), host builds on x64 (arm64 is
-        # --windows-cpu arm64 from the same x64 machine, as Flutter builds its Windows arm64 engine).
-        - { target: win-x64, runner: windows-2025, deps: windows }
-        - { target: win-arm64, runner: windows-2025, deps: windows }
+        # --windows-cpu arm64 from the same x64 machine, as Flutter builds its Windows arm64 engine). windows-2022: the
+        # engine's toolchain script wants Windows SDK 10.0.22621, which that image carries.
+        - { target: win-x64, runner: windows-2022, deps: windows }
+        - { target: win-arm64, runner: windows-2022, deps: windows }
         - { target: android-arm64, runner: ubuntu-24.04, deps: android }
         - { target: android-arm, runner: ubuntu-24.04, deps: android }
         - { target: android-x64, runner: ubuntu-24.04, deps: android }
