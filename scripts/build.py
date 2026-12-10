@@ -128,7 +128,12 @@ def host_tag():
 
 
 def llvm_tool(name):
-    return ENGINE / "flutter" / "buildtools" / host_tag() / "clang" / "bin" / name
+    """An LLVM tool of the engine's clang for this machine; on Windows on ARM that's the x64 one (DEPS has no
+    windows-arm64 clang, and x64 binaries run under emulation)."""
+    buildtools = ENGINE / "flutter" / "buildtools"
+    exe = name + (".exe" if os.name == "nt" else "")
+    candidates = [buildtools / host_tag() / "clang" / "bin" / exe] + sorted(buildtools.glob("*/clang/bin/" + exe))
+    return next((c for c in candidates if c.exists()), candidates[0])
 
 
 def sha256(path):

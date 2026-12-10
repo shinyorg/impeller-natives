@@ -37,7 +37,10 @@ for both (`--platform linux/amd64` for x64), on a separate copy of the repo, sin
 Mac's host tools in the shared CIPD root.
 
 Windows targets build on Windows (`--target windows`) with Visual Studio 2022's C++ tools (x64 and ARM64) and the
-Windows SDK with its Debugging Tools; `DEPOT_TOOLS_WIN_TOOLCHAIN=0` is set by the scripts.
+Windows SDK 10.0.22621 with its Debugging Tools (the engine pins that SDK version); the scripts set
+`DEPOT_TOOLS_WIN_TOOLCHAIN=0` and find Visual Studio (Build Tools too) with vswhere. Built and checked in a Windows 11
+ARM64 VM: `win-arm64` (about 1.5 hours there, under x64 emulation of the engine's clang); its `impeller.dll` imports only
+KERNEL32, USER32 and SHLWAPI (no C runtime DLLs), and ANGLE's `libGLESv2.dll` only system DLLs (dxgi, D3D11 loaded at run time).
 
 `browser-wasm` needs .NET 11 with `dotnet workload install wasm-tools`.
 
