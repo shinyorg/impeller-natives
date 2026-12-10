@@ -214,8 +214,8 @@ def build_slice(name, skip):
     return out / library
 
 
-def dotnet_pack(kind):
-    """A .NET Emscripten workload pack's tools folder."""
+def dotnet_pack(kind, required=True):
+    """A .NET Emscripten workload pack's tools folder (None when it's missing and not required)."""
     host = {"Darwin": "osx", "Linux": "linux", "Windows": "win"}[platform.system()] + "-" + host_tag().split("-")[1]
     name = "Microsoft.NET.Runtime.Emscripten.{}.{}.{}".format(DOTNET_EMSCRIPTEN, kind, host)
     roots = [os.environ.get("DOTNET_ROOT"), str(pathlib.Path.home() / ".dotnet"), "/usr/local/share/dotnet",
@@ -224,6 +224,8 @@ def dotnet_pack(kind):
         found = sorted(glob.glob(os.path.join(root, "packs", name, "*", "tools")))
         if found:
             return pathlib.Path(found[-1])
+    if not required:
+        return None
     fail(name + " not found: install .NET's workload (dotnet workload install wasm-tools)")
 
 
@@ -243,7 +245,9 @@ def dotnet_emsdk():
     node_exe = sorted((node / "bin").glob("node*"))[0]
     (root / ".emscripten").write_text("LLVM_ROOT = {!r}\nBINARYEN_ROOT = {!r}\nNODE_JS = {!r}\nCACHE = {!r}\n".format(
         str(sdk / "bin"), str(sdk), str(node_exe), str(root / "cache")))
-    python = sorted((dotnet_pack("Python") / "bin").glob("python3*"))[0]
+    # .NET ships a Python pack on macOS and Windows only; on Linux its Emscripten runs on the system python3.
+    pack = dotnet_pack("Python", required=platform.system() != "Linux")
+    python = sorted((pack / "bin").glob("python3*"))[0] if pack else pathlib.Path(shutil.which("python3"))
     return root, python
 
 
