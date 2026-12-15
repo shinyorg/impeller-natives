@@ -1,0 +1,128 @@
+diff --git a/engine/src/flutter/impeller/toolkit/interop/backend/gles/context_gles.cc b/engine/src/flutter/impeller/toolkit/interop/backend/gles/context_gles.cc
+index 39b51938..9065850c 100644
+--- a/engine/src/flutter/impeller/toolkit/interop/backend/gles/context_gles.cc
++++ b/engine/src/flutter/impeller/toolkit/interop/backend/gles/context_gles.cc
+@@ -82,4 +82,12 @@ ContextGLES::ContextGLES(std::shared_ptr<impeller::Context> context,
+ 
+ ContextGLES::~ContextGLES() = default;
+ 
++bool ContextGLES::AdoptCurrentThread() {
++  if (!worker_) {
++    return false;
++  }
++  worker_->SetThread(std::this_thread::get_id());
++  return true;
++}
++
+ }  // namespace impeller::interop
+diff --git a/engine/src/flutter/impeller/toolkit/interop/backend/gles/context_gles.h b/engine/src/flutter/impeller/toolkit/interop/backend/gles/context_gles.h
+index baaf08cf..b9f7bbbf 100644
+--- a/engine/src/flutter/impeller/toolkit/interop/backend/gles/context_gles.h
++++ b/engine/src/flutter/impeller/toolkit/interop/backend/gles/context_gles.h
+@@ -27,6 +27,9 @@ class ContextGLES final : public Context {
+   // |Context|
+   ~ContextGLES() override;
+ 
++  /// Makes the calling thread the one the context does its OpenGL work on.
++  bool AdoptCurrentThread();
++
+   ContextGLES(const ContextGLES&) = delete;
+ 
+   ContextGLES& operator=(const ContextGLES&) = delete;
+diff --git a/engine/src/flutter/impeller/toolkit/interop/backend/gles/reactor_worker_gles.cc b/engine/src/flutter/impeller/toolkit/interop/backend/gles/reactor_worker_gles.cc
+index d4c7bba3..d2243719 100644
+--- a/engine/src/flutter/impeller/toolkit/interop/backend/gles/reactor_worker_gles.cc
++++ b/engine/src/flutter/impeller/toolkit/interop/backend/gles/reactor_worker_gles.cc
+@@ -13,7 +13,11 @@ ReactorWorkerGLES::~ReactorWorkerGLES() = default;
+ 
+ bool ReactorWorkerGLES::CanReactorReactOnCurrentThreadNow(
+     const ReactorGLES& reactor) const {
+-  return thread_id_ == std::this_thread::get_id();
++  return thread_id_.load() == std::this_thread::get_id();
++}
++
++void ReactorWorkerGLES::SetThread(std::thread::id id) {
++  thread_id_.store(id);
+ }
+ 
+ }  // namespace impeller::interop
+diff --git a/engine/src/flutter/impeller/toolkit/interop/backend/gles/reactor_worker_gles.h b/engine/src/flutter/impeller/toolkit/interop/backend/gles/reactor_worker_gles.h
+index 676c0a2b..3d2cc02a 100644
+--- a/engine/src/flutter/impeller/toolkit/interop/backend/gles/reactor_worker_gles.h
++++ b/engine/src/flutter/impeller/toolkit/interop/backend/gles/reactor_worker_gles.h
+@@ -5,6 +5,9 @@
+ #ifndef FLUTTER_IMPELLER_TOOLKIT_INTEROP_BACKEND_GLES_REACTOR_WORKER_GLES_H_
+ #define FLUTTER_IMPELLER_TOOLKIT_INTEROP_BACKEND_GLES_REACTOR_WORKER_GLES_H_
+ 
++#include <atomic>
++#include <thread>
++
+ #include "impeller/renderer/backend/gles/reactor_gles.h"
+ 
+ namespace impeller::interop {
+@@ -20,8 +23,11 @@ class ReactorWorkerGLES final : public ReactorGLES::Worker {
+   bool CanReactorReactOnCurrentThreadNow(
+       const ReactorGLES& reactor) const override;
+ 
++  /// Makes `id` the thread the reactor reacts on, in place of the creating one.
++  void SetThread(std::thread::id id);
++
+  private:
+-  std::thread::id thread_id_;
++  std::atomic<std::thread::id> thread_id_;
+ 
+   ReactorWorkerGLES(const ReactorWorkerGLES&) = delete;
+ 
+diff --git a/engine/src/flutter/impeller/toolkit/interop/impeller.cc b/engine/src/flutter/impeller/toolkit/interop/impeller.cc
+index 4232a046..22f34f23 100644
+--- a/engine/src/flutter/impeller/toolkit/interop/impeller.cc
++++ b/engine/src/flutter/impeller/toolkit/interop/impeller.cc
+@@ -137,6 +137,20 @@ ImpellerContext ImpellerContextCreateOpenGLESNew(
+ #endif  // IMPELLER_ENABLE_OPENGLES
+ }
+ 
++IMPELLER_EXTERN_C
++bool ImpellerContextGLESAdoptCurrentThread(ImpellerContext context) {
++#if IMPELLER_ENABLE_OPENGLES
++  if (!GetPeer(context)->IsGL()) {
++    VALIDATION_LOG << "Context is not OpenGL.";
++    return false;
++  }
++  return static_cast<ContextGLES*>(GetPeer(context))->AdoptCurrentThread();
++#else   // IMPELLER_ENABLE_OPENGLES
++  VALIDATION_LOG << "OpenGLES not available.";
++  return false;
++#endif  // IMPELLER_ENABLE_OPENGLES
++}
++
+ IMPELLER_EXTERN_C ImpellerContext
+ ImpellerContextCreateMetalNew(uint32_t version) {
+   if (!CheckVersion(version)) {
+diff --git a/engine/src/flutter/impeller/toolkit/interop/impeller.h b/engine/src/flutter/impeller/toolkit/interop/impeller.h
+index 5dde7e42..9c3fa944 100644
+--- a/engine/src/flutter/impeller/toolkit/interop/impeller.h
++++ b/engine/src/flutter/impeller/toolkit/interop/impeller.h
+@@ -760,6 +760,23 @@ ImpellerContextCreateOpenGLESNew(
+     ImpellerProcAddressCallback IMPELLER_NONNULL gl_proc_address_callback,
+     void* IMPELLER_NULLABLE gl_proc_address_callback_user_data);
+ 
++//------------------------------------------------------------------------------
++/// @brief      Makes the calling thread the one an OpenGL ES context does its
++///             OpenGL work on, in place of the thread that created it. An app
++///             can create the context (and compile its pipelines) on a
++///             background thread, then hand it to the thread that draws.
++///
++/// @warning    Make the context's OpenGL context current on the calling thread
++///             first, and stop using the context on the old thread.
++///
++/// @param[in]  context  The OpenGL ES context.
++///
++/// @return     Whether the context is an OpenGL ES context and was handed over.
++///
++IMPELLER_EXPORT
++bool ImpellerContextGLESAdoptCurrentThread(
++    ImpellerContext IMPELLER_NONNULL context);
++
+ //------------------------------------------------------------------------------
+ /// @brief      Create a Metal context using the system default Metal device.
+ ///

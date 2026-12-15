@@ -22,6 +22,7 @@ Each archive also holds `include/impeller.h`, `include/impeller.hpp`, `licenses/
 |---|---|
 | `0001-interop-additions-and-ios-build` | `ImpellerFontFace` (a face of a font file, from bytes, with variation instances), `ImpellerGlyphBlob` (pre-shaped, positioned glyphs) and `ImpellerDisplayListBuilderDrawGlyphBlob`, for apps that shape text themselves (HarfBuzz); offscreen surfaces with pixel readback and their texture (`ImpellerSurfaceCreateOffscreenNew`, `ImpellerSurfaceGetTextureNew`, `ImpellerSurfaceReadPixels`); Metal texture import (`ImpellerTextureCreateWithMetalTextureNew`, BGRA8888); a root pass that honors `LoadAction::kLoad` (partial repaint into a preserved surface). `IMPELLER_VERSION_PATCH` becomes 2000. Also builds the interop library for iOS (upstream leaves it out) with the OpenGL ES and Vulkan-only parts of `impeller.cc` guarded. |
 | `0002-wasm-static-interop-library` | A single-threaded wasm toolchain that builds the interop as a static library (wasm exceptions, as .NET's runtime links with), and the GLES3 shaders WebGL2 needs. |
+| `0003-gles-context-adopt-thread` | `ImpellerContextGLESAdoptCurrentThread`: an OpenGL ES context made on one thread (where its shader pipelines compile) can be handed to the thread that draws. Platform.Maui.Impeller's Android host makes it in the background while MAUI starts. |
 
 ## Building locally
 
